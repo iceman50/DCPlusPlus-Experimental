@@ -54,6 +54,8 @@ struct HubSettings
 		ShowJoins = HubBoolFirst,
 		FavShowJoins,
 		LogMainChat,
+		/** Accept peers at private LAN addresses although the hub's address is public. */
+		AllowPrivatePeers,
 		// don't forget to edit boolNames in HubSettings.cpp when adding a def here!
 
 		HubBoolLast

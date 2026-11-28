@@ -59,6 +59,7 @@ userIp6(0),
 showJoins(0),
 favShowJoins(0),
 logMainChat(0),
+allowPrivatePeers(nullptr),
 parentEntry(parentEntry_)
 {
 	onInitDialog([this] { return handleInitDialog(); });
@@ -162,7 +163,7 @@ bool FavHubGroupsDlg::handleInitDialog() {
 		}
 
 		{
-			auto cur2 = cur->addChild(Grid::Seed(3, 2));
+			auto cur2 = cur->addChild(Grid::Seed(4, 2));
 			cur2->column(0).mode = GridInfo::FILL;
 			cur2->column(0).align = GridInfo::BOTTOM_RIGHT;
 
@@ -180,6 +181,13 @@ bool FavHubGroupsDlg::handleInitDialog() {
 			logMainChat = cur2->addChild(ControlSeeds::Dialog::comboBox);
 			DialogControls::fillTriboolCombo(logMainChat);
 			logMainChat->setSelected(0);
+
+			cur2->addChild(Label::Seed(T_("Allow peers at private LAN addresses")))->setHelpId(IDH_FAVORITE_HUB_ALLOW_PRIVATE_PEERS);
+			allowPrivatePeers = cur2->addChild(ControlSeeds::Dialog::comboBox);
+			allowPrivatePeers->setHelpId(IDH_FAVORITE_HUB_ALLOW_PRIVATE_PEERS);
+			allowPrivatePeers->setAccessibleName(T_("Allow peers at private LAN addresses"));
+			DialogControls::fillTriboolCombo(allowPrivatePeers);
+			allowPrivatePeers->setSelected(0);
 		}
 	}
 
@@ -249,6 +257,7 @@ void FavHubGroupsDlg::handleSelectionChanged() {
 	showJoins->setSelected(toInt(settings.get(HubSettings::ShowJoins)));
 	favShowJoins->setSelected(toInt(settings.get(HubSettings::FavShowJoins)));
 	logMainChat->setSelected(toInt(settings.get(HubSettings::LogMainChat)));
+	allowPrivatePeers->setSelected(toInt(settings.get(HubSettings::AllowPrivatePeers)));
 }
 
 void FavHubGroupsDlg::handleAdd() {
@@ -312,6 +321,7 @@ HubSettings FavHubGroupsDlg::getSettings() const {
 	settings.get(HubSettings::ShowJoins) = to3bool(showJoins->getSelected());
 	settings.get(HubSettings::FavShowJoins) = to3bool(favShowJoins->getSelected());
 	settings.get(HubSettings::LogMainChat) = to3bool(logMainChat->getSelected());
+	settings.get(HubSettings::AllowPrivatePeers) = to3bool(allowPrivatePeers->getSelected());
 	return settings;
 }
 

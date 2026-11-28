@@ -763,7 +763,7 @@ bool Util::isPublicIp(const string& ip, bool v6) noexcept {
 	return !isLocalIp(ip, v6) && !isPrivateIp(ip, v6);
 }
 
-bool Util::isSafePeerEndpoint(const string& ip, const string& port, const string& hubIp) noexcept {
+bool Util::isSafePeerEndpoint(const string& ip, const string& port, const string& hubIp, bool allowPrivatePeers) noexcept {
 	if(ip.empty() || port.empty() || port.size() > 5) {
 		return false;
 	}
@@ -792,6 +792,10 @@ bool Util::isSafePeerEndpoint(const string& ip, const string& port, const string
 	const bool peerIsLocal = isLocalIp(ip, v6);
 	if(!peerIsPrivate && !peerIsLocal) {
 		return false;
+	}
+	// A LAN whose hub is reached at a public address (a dynamic DNS name, for example).
+	if(peerIsPrivate && allowPrivatePeers) {
+		return true;
 	}
 
 	in_addr hub4 = {};

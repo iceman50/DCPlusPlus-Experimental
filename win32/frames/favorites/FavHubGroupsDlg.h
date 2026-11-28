@@ -82,6 +82,7 @@ private:
 	ComboBoxPtr showJoins;
 	ComboBoxPtr favShowJoins;
 	ComboBoxPtr logMainChat;
+	ComboBoxPtr allowPrivatePeers;
 
 	FavoriteHubEntry* parentEntry;
 

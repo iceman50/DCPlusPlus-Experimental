@@ -404,8 +404,10 @@ public:
 	static bool isPrivateIp(const string& ip, bool v6) noexcept;
 
 	static bool isPublicIp(const string& ip, bool v6) noexcept;
-	/** Accept public numeric peers, or private peers only when the hub itself is private. */
-	static bool isSafePeerEndpoint(const string& ip, const string& port, const string& hubIp) noexcept;
+	/** Accept public numeric peers, or private peers only when the hub itself is private or
+	allowPrivatePeers is set (the hub's Allow peers at private LAN addresses setting). Loopback and
+	link-local peers are accepted only from a hub at such an address itself. */
+	static bool isSafePeerEndpoint(const string& ip, const string& port, const string& hubIp, bool allowPrivatePeers = false) noexcept;
 
 	// Return whether the IP is a well formatted IPv4 address
 	static bool isIpV4(const string& ip) noexcept;

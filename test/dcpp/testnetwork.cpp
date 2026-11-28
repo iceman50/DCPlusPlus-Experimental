@@ -101,6 +101,28 @@ TEST(testnetwork, validates_peer_endpoints)
 	EXPECT_FALSE(Util::isSafePeerEndpoint("not-an-ip", "411", "192.168.1.1"));
 }
 
+TEST(testnetwork, allows_private_peers_from_a_public_hub_only_when_set)
+{
+	// A LAN hub reached at its public address (dynamic DNS).
+	for(const auto peer: { "10.0.0.5", "172.16.0.5", "172.31.255.254", "192.168.1.10" }) {
+		EXPECT_FALSE(Util::isSafePeerEndpoint(peer, "411", "198.51.100.20")) << peer;
+		EXPECT_TRUE(Util::isSafePeerEndpoint(peer, "411", "198.51.100.20", true)) << peer;
+	}
+	EXPECT_TRUE(Util::isSafePeerEndpoint("fd00::10", "411", "2001:db8::1", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("fd00::10", "411", "2001:db8::1"));
+	// Public peers are unaffected; the setting doesn't loosen anything else.
+	EXPECT_TRUE(Util::isSafePeerEndpoint("203.0.113.10", "411", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("127.0.0.1", "411", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("::1", "411", "2001:db8::1", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("169.254.1.2", "411", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("fe80::1", "411", "2001:db8::1", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("10.0.0.5", "0", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("10.0.0.5", "65536", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("10.0.0.5", "41x", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("0.0.0.0", "411", "198.51.100.20", true));
+	EXPECT_FALSE(Util::isSafePeerEndpoint("239.1.2.3", "411", "198.51.100.20", true));
+}
+
 TEST(testnetwork, connects_to_ipv4_loopback_with_preconfigured_buffers)
 {
 	NetworkSession network;

@@ -60,6 +60,7 @@ encoding(0),
 showJoins(0),
 favShowJoins(0),
 logMainChat(0),
+allowPrivatePeers(nullptr),
 userIconSize(nullptr),
 groups(0),
 defaultShare(0),
@@ -170,7 +171,7 @@ bool FavHubProperties::handleInitDialog() {
 	}
 
 	{
-		auto cur = grid->addChild(Grid::Seed(4, 2));
+		auto cur = grid->addChild(Grid::Seed(5, 2));
 		grid->setWidget(cur, 2, 0, 1, 2);
 		cur->column(0).mode = GridInfo::FILL;
 		cur->column(0).align = GridInfo::BOTTOM_RIGHT;
@@ -189,6 +190,13 @@ bool FavHubProperties::handleInitDialog() {
 		logMainChat = cur->addChild(ControlSeeds::Dialog::comboBox);
 		DialogControls::fillTriboolCombo(logMainChat);
 		logMainChat->setSelected(toInt(entry->get(HubSettings::LogMainChat)));
+
+		cur->addChild(Label::Seed(T_("Allow peers at private LAN addresses")))->setHelpId(IDH_FAVORITE_HUB_ALLOW_PRIVATE_PEERS);
+		allowPrivatePeers = cur->addChild(ControlSeeds::Dialog::comboBox);
+		allowPrivatePeers->setHelpId(IDH_FAVORITE_HUB_ALLOW_PRIVATE_PEERS);
+		allowPrivatePeers->setAccessibleName(T_("Allow peers at private LAN addresses"));
+		DialogControls::fillTriboolCombo(allowPrivatePeers);
+		allowPrivatePeers->setSelected(toInt(entry->get(HubSettings::AllowPrivatePeers)));
 
 		cur->addChild(Label::Seed(T_("User icon size")));
 		userIconSize = cur->addChild(ControlSeeds::Dialog::comboBox);
@@ -326,6 +334,7 @@ void FavHubProperties::handleOKClicked() {
 		e.get(HubSettings::ShowJoins) = to3bool(showJoins->getSelected());
 		e.get(HubSettings::FavShowJoins) = to3bool(favShowJoins->getSelected());
 		e.get(HubSettings::LogMainChat) = to3bool(logMainChat->getSelected());
+		e.get(HubSettings::AllowPrivatePeers) = to3bool(allowPrivatePeers->getSelected());
 		e.get(HubSettings::UserIconSize) = iconSizeIndex > 0 && static_cast<size_t>(iconSizeIndex - 1) < std::size(HubSettings::userIconSizes) ?
 			HubSettings::userIconSizes[iconSizeIndex - 1] : HubSettings::getMinInt();
 		e.setGroup(Text::fromT(groups->getText()));

@@ -88,7 +88,8 @@ private:
 		EFFECT_GEOIP = 1 << 4,
 		EFFECT_ICONS = 1 << 5,
 		EFFECT_EMOTICONS = 1 << 6,
-		EFFECT_OUTBOX_SWITCH = 1 << 7
+		EFFECT_OUTBOX_SWITCH = 1 << 7,
+		EFFECT_HUB_SETTINGS = 1 << 8 ///< connected hubs reload their settings
 	};
 
 	enum { TIMER_SAVE = 1, TIMER_PREBUILD };

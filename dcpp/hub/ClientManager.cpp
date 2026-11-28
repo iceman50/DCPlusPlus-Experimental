@@ -506,7 +506,8 @@ void ClientManager::sendUDP(AdcCommand& cmd, const OnlineUser& user, const strin
 		auto state = CONNSTATE(INCOMING_CONNECTIONS6);
 		const auto ip = state ? user.getIdentity().getIp() : user.getIdentity().getIp4();
 		const auto port = state ? user.getIdentity().getUdpPort() : user.getIdentity().getUdp4Port();
-		if(!Util::isSafePeerEndpoint(ip, port, user.getClient().getIp())) {
+		const auto& client = user.getClient();
+		if(!Util::isSafePeerEndpoint(ip, port, client.getIp(), static_cast<bool>(client.get(HubSettings::AllowPrivatePeers)))) {
 			return;
 		}
 		sendUDP(ip, port, cmd.toString(getMe()->getCID()), aKey);
@@ -587,7 +588,7 @@ void ClientManager::on(NmdcSearch, Client* aClient, const string& aSeeker, int a
 			if(port.empty())
 				port = "412";
 
-			if(!Util::isSafePeerEndpoint(ip, port, aClient->getIp())) {
+			if(!Util::isSafePeerEndpoint(ip, port, aClient->getIp(), static_cast<bool>(aClient->get(HubSettings::AllowPrivatePeers)))) {
 				return;
 			}
 			for(const auto& sr: l) {

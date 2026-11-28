@@ -35,6 +35,18 @@ namespace dcpp {
 
 namespace {
 
+void logUnsafeEndpoint(const string& ip, const string& port, const string& hubUrl) {
+	// A LAN hub reached at a public address sends LAN addresses: say where to allow them.
+	if(Util::isPrivateIp(ip, ip.find(':') != string::npos)) {
+		LogManager::getInstance()->message(str(F_("Blocked a connection to the LAN address '%1%:%2%' requested by '%3%'; "
+			"to allow LAN addresses from this hub, set \"Allow peers at private LAN addresses\" in its favorite hub properties") %
+			ip % port % hubUrl), LogMessage::SEV_WARNING, _("Security"));
+		return;
+	}
+	LogManager::getInstance()->message(str(F_("Blocked an unsafe client endpoint '%1%:%2%' requested by '%3%'") % ip % port % hubUrl),
+		LogMessage::SEV_WARNING, _("Security"));
+}
+
 bool matchesConnectionHub(const HintedUser& queuedUser, const CID& cid, const string& hubUrl) {
 	return queuedUser.user->getCID() == cid &&
 		hubHintMatches(queuedUser.hint, hubUrl);
@@ -764,18 +776,19 @@ void ConnectionManager::nmdcConnect(const string& aServer, const string& aPort, 
 		return;
 
 	string hubIp;
+	bool allowPrivatePeers = false;
 	{
 		auto clientLock = ClientManager::getInstance()->lock();
 		for(auto client: ClientManager::getInstance()->getClients()) {
 			if(hubHintsEqual(client->getHubUrl(), hubUrl)) {
 				hubIp = client->getIp();
+				allowPrivatePeers = static_cast<bool>(client->get(HubSettings::AllowPrivatePeers));
 				break;
 			}
 		}
 	}
-	if(!Util::isSafePeerEndpoint(aServer, aPort, hubIp)) {
-		LogManager::getInstance()->message(str(F_("Blocked an unsafe client endpoint '%1%:%2%' requested by '%3%'") % aServer % aPort % hubUrl),
-			LogMessage::SEV_WARNING, _("Security"));
+	if(!Util::isSafePeerEndpoint(aServer, aPort, hubIp, allowPrivatePeers)) {
+		logUnsafeEndpoint(aServer, aPort, hubUrl);
 		return;
 	}
 
@@ -802,9 +815,9 @@ void ConnectionManager::adcConnect(const OnlineUser& aUser, const string& aPort,
 		return;
 
 	const auto remoteIp = CONNSTATE(INCOMING_CONNECTIONS6) ? aUser.getIdentity().getIp() : aUser.getIdentity().getIp4();
-	if(!Util::isSafePeerEndpoint(remoteIp, aPort, aUser.getClient().getIp())) {
-		LogManager::getInstance()->message(str(F_("Blocked an unsafe client endpoint '%1%:%2%' requested by '%3%'") % remoteIp % aPort % aUser.getClient().getHubUrl()),
-			LogMessage::SEV_WARNING, _("Security"));
+	const auto& client = aUser.getClient();
+	if(!Util::isSafePeerEndpoint(remoteIp, aPort, client.getIp(), static_cast<bool>(client.get(HubSettings::AllowPrivatePeers)))) {
+		logUnsafeEndpoint(remoteIp, aPort, client.getHubUrl());
 		return;
 	}
 

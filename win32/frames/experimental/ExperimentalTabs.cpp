@@ -893,6 +893,16 @@ void ProtocolLimitsTab::build() {
 	}
 
 	{
+		auto group = addGroup(LEFT, T_("LAN peers"), IDH_SETTINGS_EXPERIMENTAL_ALLOW_PRIVATE_PEERS);
+		auto cur = group->addChild(Grid::Seed(2, 1));
+		cur->column(0).mode = GridInfo::FILL;
+		addCheck(cur, T_("Allow peers at private LAN addresses on every hub"), SettingsManager::ALLOW_PRIVATE_PEERS,
+			IDH_SETTINGS_EXPERIMENTAL_ALLOW_PRIVATE_PEERS);
+		cur->addChild(Label::Seed(T_("For hubs reached at a public address whose users connect over your LAN.\r\n"
+			"Favorite hubs and groups can choose their own setting.")))->setHelpId(IDH_SETTINGS_EXPERIMENTAL_ALLOW_PRIVATE_PEERS);
+	}
+
+	{
 		auto group = addGroup(RIGHT, T_("Protocol resource limits"));
 		auto cur = group->addChild(Grid::Seed(11, 1));
 		cur->column(0).mode = GridInfo::FILL;

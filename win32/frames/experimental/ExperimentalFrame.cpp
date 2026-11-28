@@ -272,6 +272,9 @@ void ExperimentalFrame::changed(int setting) {
 	case SettingsManager::HUB_USER_ICON_SIZE:
 		effects = EFFECT_USER_ICONS;
 		break;
+	case SettingsManager::ALLOW_PRIVATE_PEERS:
+		effects = EFFECT_HUB_SETTINGS;
+		break;
 	case SettingsManager::ENABLE_MESSAGE_OUTBOX:
 		effects = EFFECT_OUTBOX_SWITCH;
 		break;
@@ -321,10 +324,13 @@ void ExperimentalFrame::changed(int setting) {
 }
 
 void ExperimentalFrame::apply(unsigned effects) {
-	if(effects & EFFECT_CHAT) {
+	// Sending the hubs our information also makes them reload their settings.
+	if(effects & (EFFECT_CHAT | EFFECT_HUB_SETTINGS)) {
 		if(auto clients = ClientManager::getInstance()) {
 			clients->infoUpdated();
 		}
+	}
+	if(effects & EFFECT_CHAT) {
 		HubFrame::refreshRichTextSettings();
 		PrivateFrame::refreshRichTextSettings();
 	}

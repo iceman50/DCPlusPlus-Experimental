@@ -181,6 +181,7 @@ const string SettingsManager::settingTags[] =
 	"PreferZstd", "FilelistCache", "GeoIPUseMaxMind", "PFTRequireVerification",
 	"ThemedDialogBorders", "ThemeNativeDark", "EnableMessageOutbox",
 	"LogHashedFiles", "LockOnMinimize", "LockOnStartup", "LockPasswordToExit",
+	"AllowPrivatePeers",
 	"SENTRY",
 	// Int64
 	"TotalUpload", "TotalDownload", "SharingSkiplistMinSize", "SharingSkiplistMaxSize", "GeoIPLastSuccess", "GeoIPLastAttempt",
@@ -332,6 +333,8 @@ SettingsManager::SettingsManager() {
 	setDefault(LOCK_ON_MINIMIZE, false);
 	setDefault(LOCK_ON_STARTUP, false);
 	setDefault(LOCK_PASSWORD_TO_EXIT, false);
+	// Hubs on a public address may not send peers to private LAN addresses unless allowed.
+	setDefault(ALLOW_PRIVATE_PEERS, false);
 	setDefault(ENABLE_RTF_TEMP_SHARES, true);
 	setDefault(RTF_DROPPED_IMAGES_INLINE, true);
 	setDefault(LOG_DIRECTORY, Util::getPath(Util::PATH_USER_LOCAL) + "Logs" PATH_SEPARATOR_STR);
@@ -888,6 +891,7 @@ HubSettings SettingsManager::getHubSettings() const {
 	ret.get(HubSettings::ShowJoins) = get(SHOW_JOINS);
 	ret.get(HubSettings::FavShowJoins) = get(FAV_SHOW_JOINS);
 	ret.get(HubSettings::LogMainChat) = get(LOG_MAIN_CHAT);
+	ret.get(HubSettings::AllowPrivatePeers) = get(ALLOW_PRIVATE_PEERS);
 	ret.get(HubSettings::UserIconSize) = HubSettings::isUserIconSize(get(HUB_USER_ICON_SIZE)) ? get(HUB_USER_ICON_SIZE) : 16;
 
 	ret.get(HubSettings::Connection) = CONNSETTING(INCOMING_CONNECTIONS);

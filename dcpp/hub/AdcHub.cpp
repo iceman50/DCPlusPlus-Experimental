@@ -639,7 +639,7 @@ void AdcHub::sendUDP(const AdcCommand& cmd) noexcept {
 		}
 		ip = CONNSTATE(INCOMING_CONNECTIONS6) ? ou.getIdentity().getIp() : ou.getIdentity().getIp4();
 		port = ou.getIdentity().getUdpPort();
-		if(!Util::isSafePeerEndpoint(ip, port, getIp())) {
+		if(!Util::isSafePeerEndpoint(ip, port, getIp(), static_cast<bool>(get(HubSettings::AllowPrivatePeers)))) {
 			return;
 		}
 		command = cmd.toString(ou.getUser()->getCID());

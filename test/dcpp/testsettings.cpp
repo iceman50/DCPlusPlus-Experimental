@@ -89,6 +89,53 @@ TEST_F(SettingsMigrationTest, persists_global_hub_user_icon_size_and_embedded_ic
 	File::deleteFile(path);
 }
 
+TEST_F(SettingsMigrationTest, private_lan_peers_are_off_by_default_and_set_per_group_and_hub)
+{
+	auto settings = SettingsManager::getInstance();
+	EXPECT_FALSE(settings->get(SettingsManager::ALLOW_PRIVATE_PEERS));
+	auto resolved = settings->getHubSettings();
+	EXPECT_FALSE(static_cast<bool>(resolved.get(HubSettings::AllowPrivatePeers)));
+
+	// Group yes, favorite default: the group decides; favorite no: the favorite decides.
+	HubSettings group;
+	group.get(HubSettings::AllowPrivatePeers) = true;
+	FavoriteHubEntry favorite;
+	resolved.merge(group);
+	resolved.merge(favorite);
+	EXPECT_TRUE(static_cast<bool>(resolved.get(HubSettings::AllowPrivatePeers)));
+	favorite.get(HubSettings::AllowPrivatePeers) = false;
+	resolved = settings->getHubSettings();
+	resolved.merge(group);
+	resolved.merge(favorite);
+	EXPECT_FALSE(static_cast<bool>(resolved.get(HubSettings::AllowPrivatePeers)));
+
+	// The global default applies to hubs that set nothing.
+	settings->set(SettingsManager::ALLOW_PRIVATE_PEERS, true);
+	resolved = settings->getHubSettings();
+	resolved.merge(FavoriteHubEntry());
+	EXPECT_TRUE(static_cast<bool>(resolved.get(HubSettings::AllowPrivatePeers)));
+	settings->set(SettingsManager::ALLOW_PRIVATE_PEERS, false);
+
+	// A favorite's choice is saved with it; an unset one stays unset.
+	SimpleXML xml;
+	xml.addTag("Hub");
+	favorite.get(HubSettings::AllowPrivatePeers) = true;
+	favorite.save(xml);
+	xml.resetCurrentChild();
+	xml.findChild("Hub");
+	FavoriteHubEntry loaded;
+	loaded.load(xml);
+	EXPECT_TRUE(static_cast<bool>(loaded.get(HubSettings::AllowPrivatePeers)));
+	SimpleXML unsetXml;
+	unsetXml.addTag("Hub");
+	FavoriteHubEntry().save(unsetXml);
+	unsetXml.resetCurrentChild();
+	unsetXml.findChild("Hub");
+	FavoriteHubEntry unset;
+	unset.load(unsetXml);
+	EXPECT_TRUE(indeterminate(unset.get(HubSettings::AllowPrivatePeers)));
+}
+
 TEST_F(SettingsMigrationTest, hub_user_icon_sizes_inherit_without_changing_other_hubs)
 {
 	auto settings = SettingsManager::getInstance();

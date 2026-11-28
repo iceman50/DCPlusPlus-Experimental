@@ -48,6 +48,7 @@ private:
 	ComboBoxPtr showJoins;
 	ComboBoxPtr favShowJoins;
 	ComboBoxPtr logMainChat;
+	ComboBoxPtr allowPrivatePeers;
 	ComboBoxPtr userIconSize;
 	ComboBoxPtr groups;
 	CheckBoxPtr defaultShare;

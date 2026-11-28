@@ -279,6 +279,21 @@ for everything, and DC++ doesn't guess it from each line: for a hub that uses UT
 garbled. Default: Windows default.</dd>
 </dl>
 
+<h2>Protocol limits: LAN peers</h2>
+<dl style="margin-left: 40px;">
+  <dt>Allow peers at private LAN addresses on every hub</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_ALLOW_PRIVATE_PEERS">Lets DC++ connect to users, and send them search
+results, at private LAN addresses (10.x.x.x, 172.16.x.x to 172.31.x.x, 192.168.x.x and IPv6 fc00::/7) given by a hub
+whose own address is public. This is for a hub on your LAN that you reach through a public address or a dynamic DNS
+name while its users connect to each other over the LAN. Without it, DC++ accepts private addresses only from a hub
+at a private address itself, and refuses the connection with a message in the system log, so that a hub on the
+Internet can't use your client to reach the routers, printers and other devices on your network. Loopback
+(127.x.x.x) and link-local (169.254.x.x) addresses stay refused. This check box is the default for every hub; a
+favorite hub or favorite hub group can choose its own setting under <b>Allow peers at private LAN addresses</b> in
+its properties, which is safer: turn it on only for hubs you trust. Changes apply at once to connected hubs.
+Default: off.</dd>
+</dl>
+
 <h2>Protocol limits: protocol resource limits</h2>
 <p>These limits protect DC++ from using too much memory, too many connections or too many network packets. The
 defaults suit normal use: lower values can turn away legitimate traffic, and higher ones use more resources

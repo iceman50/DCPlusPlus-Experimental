@@ -45,6 +45,16 @@
   <div>More information about the use of favorite hub groups can be found in the help topics associated to the <placeholder><a href="dialog_fav_hub_groups.html">Favorite hub groups</a></placeholder> dialog.</div>
   </dd>
 </dl>
+<h2>Allow peers at private LAN addresses</h2>
+<p cshelp="IDH_FAVORITE_HUB_ALLOW_PRIVATE_PEERS">Whether DC++ connects to users of this hub, and sends them search
+results, at private LAN addresses (10.x.x.x, 172.16.x.x to 172.31.x.x, 192.168.x.x and IPv6 fc00::/7) although the
+hub's own address is public: choose <b>Yes</b> for a hub on your LAN that you reach through a public address or a
+dynamic DNS name while its users connect to each other over the LAN. Without it, such connections are refused with a
+message in the system log, so that a hub on the Internet can't use your client to reach the devices on your network;
+choose Yes only for hubs you trust. <b>Default</b> uses the favorite group's setting if it has one, otherwise the
+check box on the Protocol limits tab of the Experimental window (View &gt; Experimental), which is off unless you
+changed it. A hub at a private address can always give private addresses. Loopback and link-local addresses are
+never accepted from a hub at a public address.</p>
 <h2>User icon size</h2>
 <p>Choose 16, 20, 24, 28, 32, 40 or 48 pixels for this hub's user-list icons.
 Sizes scale with display DPI. The choice is saved with this favorite hub and also

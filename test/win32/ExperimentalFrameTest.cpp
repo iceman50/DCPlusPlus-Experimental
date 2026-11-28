@@ -350,7 +350,7 @@ void layout(dwt::Window* window, dwt::Application& app) {
 		placed[tabOf(child)].push_back(rect);
 		++groups;
 	}
-	check(groups == 24, "The Experimental groups were not all found");
+	check(groups == 25, "The Experimental groups were not all found");
 	for(const auto& tab: placed) {
 		bool sideBySide = false;
 		for(const auto& a: tab.second) {
