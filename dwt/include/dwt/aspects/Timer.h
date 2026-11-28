@@ -55,10 +55,14 @@ public:
 	UINT_PTR setTimer(std::function<bool ()> f, unsigned int milliSeconds, UINT_PTR id = 0) {
 		if(milliSeconds) {
 			if(id == 0) {
-				static std::atomic<UINT_PTR> nextId { 1 };
+				// A timer given no id gets one far above the small ids callers choose (an enum of a
+				// widget's timers): a caller's own id must never be one already handed out on the
+				// same window, or its SetTimer replaces that timer and its callback.
+				constexpr UINT_PTR firstAutomaticId = 0x10000;
+				static std::atomic<UINT_PTR> nextId { firstAutomaticId };
 				do {
 					id = nextId.fetch_add(1, std::memory_order_relaxed);
-				} while(id == 0);
+				} while(id < firstAutomaticId);
 			}
 
 			const auto actualId = ::SetTimer(H(), id, milliSeconds, nullptr);
