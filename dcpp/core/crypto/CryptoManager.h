@@ -58,6 +58,13 @@ public:
 
 	SSL_CTX* getSSLContext(SSLContext wanted);
 	static SSL_CTX* getHttpContext();
+#ifdef _WIN32
+	/** Verify a server chain for host with the Windows chain engine, which can fetch
+	missing roots and intermediates. Returns X509_V_OK or an X509_V_ERR_* code. */
+	static int verifySystemChain(X509* leaf, STACK_OF(X509)* untrusted, const string& host);
+	/** HTTPS verification: OpenSSL's store first, then Windows for a missing issuer. */
+	static int verifyHttpChain(X509_STORE_CTX* ctx, void*);
+#endif
 
 	void loadCertificates() noexcept;
 	void generateCertificate();

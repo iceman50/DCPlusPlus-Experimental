@@ -192,3 +192,95 @@ TEST_F(HttpTransport, OptInTLSProxyAndRedirectIntegration) {
 	HttpManager::deleteInstance(); TimerManager::getInstance()->shutdown(); TimerManager::deleteInstance();
 	ConnectivityManager::deleteInstance(); SettingsManager::deleteInstance();
 }
+
+#ifdef _WIN32
+#include <dcpp/core/crypto/CryptoManager.h>
+#include <openssl/x509v3.h>
+
+namespace {
+
+using Key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+using Cert = std::unique_ptr<X509, decltype(&X509_free)>;
+
+// A self-signed server certificate that no Windows store trusts.
+Cert selfSigned(EVP_PKEY* key, const char* host) {
+	Cert cert(X509_new(), X509_free);
+	X509_set_version(cert.get(), X509_VERSION_3);
+	ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1);
+	X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60);
+	X509_gmtime_adj(X509_getm_notAfter(cert.get()), 86400);
+	X509_set_pubkey(cert.get(), key);
+	auto name = X509_get_subject_name(cert.get());
+	X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>(host), -1, -1, 0);
+	X509_set_issuer_name(cert.get(), name);
+	X509V3_CTX v3;
+	X509V3_set_ctx_nodb(&v3);
+	X509V3_set_ctx(&v3, cert.get(), cert.get(), nullptr, nullptr, 0);
+	const string san = string("DNS:") + host;
+	for(const auto& [nid, value] : { std::pair<int, string> { NID_subject_alt_name, san }, { NID_ext_key_usage, "serverAuth" } }) {
+		auto extension = X509V3_EXT_conf_nid(nullptr, &v3, nid, value.c_str());
+		X509_add_ext(cert.get(), extension, -1);
+		X509_EXTENSION_free(extension);
+	}
+	X509_sign(cert.get(), key, EVP_sha256());
+	return cert;
+}
+
+// Runs the HTTPS verify callback against an OpenSSL store holding only trusted.
+std::pair<int, int> verifyHttp(X509* leaf, X509* trusted, const char* host) {
+	std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store(X509_STORE_new(), X509_STORE_free);
+	if(trusted) X509_STORE_add_cert(store.get(), trusted);
+	std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> ctx(X509_STORE_CTX_new(), X509_STORE_CTX_free);
+	X509_STORE_CTX_init(ctx.get(), store.get(), leaf, nullptr);
+	X509_VERIFY_PARAM_set1_host(X509_STORE_CTX_get0_param(ctx.get()), host, 0);
+	const auto ok = CryptoManager::verifyHttpChain(ctx.get(), nullptr);
+	return { ok, X509_STORE_CTX_get_error(ctx.get()) };
+}
+
+}
+
+TEST(HttpTrust, WindowsChainCheckRejectsUntrustedCertificates) {
+	Key key(EVP_EC_gen("P-256"), EVP_PKEY_free);
+	ASSERT_TRUE(key);
+	const auto cert = selfSigned(key.get(), "dcpp-test.invalid");
+	EXPECT_EQ(X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY, CryptoManager::verifySystemChain(cert.get(), nullptr, "dcpp-test.invalid"));
+	EXPECT_NE(X509_V_OK, CryptoManager::verifySystemChain(cert.get(), nullptr, ""));
+	EXPECT_NE(X509_V_OK, CryptoManager::verifySystemChain(nullptr, nullptr, "dcpp-test.invalid"));
+}
+
+TEST(HttpTrust, MissingIssuerFallsBackToWindowsAndOtherFailuresDoNot) {
+	Key key(EVP_EC_gen("P-256"), EVP_PKEY_free);
+	ASSERT_TRUE(key);
+	const auto cert = selfSigned(key.get(), "dcpp-test.invalid");
+	// Trusted by OpenSSL: accepted without asking Windows.
+	EXPECT_EQ(std::make_pair(1, int(X509_V_OK)), verifyHttp(cert.get(), cert.get(), "dcpp-test.invalid"));
+	// Trusted but for another name: final, with OpenSSL's reason.
+	EXPECT_EQ(std::make_pair(0, int(X509_V_ERR_HOSTNAME_MISMATCH)), verifyHttp(cert.get(), cert.get(), "other.invalid"));
+	// Unknown to OpenSSL: Windows decides, and it does not trust this certificate either.
+	EXPECT_EQ(std::make_pair(0, int(X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY)), verifyHttp(cert.get(), nullptr, "dcpp-test.invalid"));
+}
+
+TEST(HttpTrust, OptInWindowsFallbackVerifiesPublicHostsWithoutOpenSSLRoots) {
+	if(!std::getenv("DCPP_HTTP_TEST_SYSTEM_TRUST"))
+		GTEST_SKIP() << "Set DCPP_HTTP_TEST_SYSTEM_TRUST=1 to run (needs Internet access)";
+	auto handshake = [](const string& host, const string& expected) {
+		// No OpenSSL roots at all: every trusted chain must come from Windows.
+		std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
+		SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER, nullptr);
+		SSL_CTX_set_cert_verify_callback(ctx.get(), CryptoManager::verifyHttpChain, nullptr);
+		std::unique_ptr<BIO, decltype(&BIO_free_all)> bio(BIO_new_ssl_connect(ctx.get()), BIO_free_all);
+		SSL* ssl = nullptr;
+		BIO_get_ssl(bio.get(), &ssl);
+		SSL_set_tlsext_host_name(ssl, host.c_str());
+		SSL_set1_host(ssl, expected.c_str());
+		BIO_set_conn_hostname(bio.get(), (host + ":443").c_str());
+		const bool connected = BIO_do_handshake(bio.get()) == 1;
+		return std::make_pair(connected, SSL_get_verify_result(ssl));
+	};
+	// The default GeoIP source and the host its download redirects to.
+	for(const string host : { "github.com", "release-assets.githubusercontent.com" }) {
+		EXPECT_EQ(std::make_pair(true, long(X509_V_OK)), handshake(host, host)) << host;
+		EXPECT_EQ(std::make_pair(false, long(X509_V_ERR_HOSTNAME_MISMATCH)), handshake(host, "wrong.invalid")) << host;
+	}
+}
+#endif

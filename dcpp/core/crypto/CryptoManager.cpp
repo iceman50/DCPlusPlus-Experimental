@@ -31,8 +31,10 @@
 
 #include <bzlib.h>
 #ifdef _WIN32
+#define CERT_CHAIN_PARA_HAS_EXTRA_FIELDS
 #include <wincrypt.h>
 #undef X509_NAME
+#include <dcpp/util/text/Text.h>
 #endif
 
 namespace dcpp {
@@ -336,6 +338,126 @@ void CryptoManager::loadKeyprint(const string& file) noexcept {
 	}
 }
 
+#ifdef _WIN32
+namespace {
+
+// OpenSSL reports these when no trusted issuer is in its store. Every other
+// failure (expiry, host name, purpose, signature) is final.
+bool missingIssuer(int error) {
+	switch(error) {
+	case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
+	case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+	case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+	case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
+	case X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT:
+	case X509_V_ERR_CERT_UNTRUSTED:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Report Windows' reason through OpenSSL's error strings. Never use
+// X509_V_ERR_APPLICATION_VERIFICATION: SSLSocket shows it as a keyprint mismatch.
+int systemVerifyError(DWORD error) {
+	switch(static_cast<HRESULT>(error)) {
+	case CERT_E_UNTRUSTEDROOT:
+	case CERT_E_UNTRUSTEDTESTROOT:
+	case CERT_E_CHAINING: return X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+	case CERT_E_CN_NO_MATCH: return X509_V_ERR_HOSTNAME_MISMATCH;
+	case CERT_E_EXPIRED: return X509_V_ERR_CERT_HAS_EXPIRED;
+	case CERT_E_WRONG_USAGE: return X509_V_ERR_INVALID_PURPOSE;
+	case CERT_E_REVOKED: return X509_V_ERR_CERT_REVOKED;
+	case TRUST_E_CERT_SIGNATURE: return X509_V_ERR_CERT_SIGNATURE_FAILURE;
+	default: return X509_V_ERR_CERT_UNTRUSTED;
+	}
+}
+
+}
+
+int CryptoManager::verifySystemChain(X509* leaf, STACK_OF(X509)* untrusted, const string& host) {
+	if(!leaf || host.empty())
+		return X509_V_ERR_CERT_UNTRUSTED;
+
+	auto store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
+	if(!store)
+		return X509_V_ERR_CERT_UNTRUSTED;
+
+	auto add = [store](X509* cert, PCCERT_CONTEXT* context) {
+		unsigned char* encoded = nullptr;
+		const auto length = i2d_X509(cert, &encoded);
+		const bool added = length > 0 && CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, encoded,
+			static_cast<DWORD>(length), CERT_STORE_ADD_ALWAYS, context);
+		OPENSSL_free(encoded);
+		return added;
+	};
+
+	PCCERT_CONTEXT leafContext = nullptr;
+	PCCERT_CHAIN_CONTEXT chain = nullptr;
+	int result = X509_V_ERR_CERT_UNTRUSTED;
+	if(add(leaf, &leafContext)) {
+		// The server's intermediates help build the chain but are not trusted.
+		for(int i = 0; untrusted && i < sk_X509_num(untrusted); ++i)
+			add(sk_X509_value(untrusted, i), nullptr);
+
+		LPSTR serverAuth[] = { const_cast<LPSTR>(szOID_PKIX_KP_SERVER_AUTH) };
+		CERT_CHAIN_PARA parameters {};
+		parameters.cbSize = sizeof(parameters);
+		parameters.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+		parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
+		parameters.RequestedUsage.Usage.rgpszUsageIdentifier = serverAuth;
+		// Bounds the download of a missing root or intermediate certificate.
+		parameters.dwUrlRetrievalTimeout = 10000;
+
+		// The default engine fetches roots through Windows automatic root updates.
+		if(CertGetCertificateChain(nullptr, leafContext, nullptr, store, &parameters, 0, nullptr, &chain)) {
+			auto serverName = Text::utf8ToWide(host);
+			SSL_EXTRA_CERT_CHAIN_POLICY_PARA server {};
+			server.cbSize = sizeof(server);
+			server.dwAuthType = AUTHTYPE_SERVER;
+			server.pwszServerName = &serverName[0];
+			CERT_CHAIN_POLICY_PARA policy {};
+			policy.cbSize = sizeof(policy);
+			policy.pvExtraPolicyPara = &server;
+			CERT_CHAIN_POLICY_STATUS status {};
+			status.cbSize = sizeof(status);
+			if(CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status))
+				result = status.dwError == 0 ? X509_V_OK : systemVerifyError(status.dwError);
+		}
+	}
+
+	if(chain) CertFreeCertificateChain(chain);
+	if(leafContext) CertFreeCertificateContext(leafContext);
+	CertCloseStore(store, 0);
+	return result;
+}
+
+int CryptoManager::verifyHttpChain(X509_STORE_CTX* ctx, void*) {
+	// OpenSSL first, so its default paths (SSL_CERT_FILE) and the roots copied
+	// below still apply. Windows keeps most roots off disk until its own chain
+	// engine asks for one, so a root missing from OpenSSL's copy goes to Windows.
+	if(X509_verify_cert(ctx) == 1)
+		return 1;
+	if(!missingIssuer(X509_STORE_CTX_get_error(ctx)))
+		return 0;
+
+	// SSLSocket sets the expected name with SSL_set1_host; OpenSSL stores an
+	// IP address literal separately from a DNS name.
+	auto param = X509_STORE_CTX_get0_param(ctx);
+	string host;
+	if(auto name = X509_VERIFY_PARAM_get0_host(param, 0)) {
+		host = name;
+	} else if(auto ip = X509_VERIFY_PARAM_get1_ip_asc(param)) {
+		host = ip;
+		OPENSSL_free(ip);
+	}
+
+	const auto result = verifySystemChain(X509_STORE_CTX_get0_cert(ctx), X509_STORE_CTX_get0_untrusted(ctx), host);
+	X509_STORE_CTX_set_error(ctx, result);
+	return result == X509_V_OK ? 1 : 0;
+}
+#endif
+
 SSL_CTX* CryptoManager::getHttpContext() {
 	// Separate from hub/peer certificates, pins and permissive callbacks. Cache
 	// the immutable trust store across requests, without sending our client cert.
@@ -346,6 +468,7 @@ SSL_CTX* CryptoManager::getHttpContext() {
 		SSL_CTX_set_verify(result, SSL_VERIFY_PEER, nullptr);
 		SSL_CTX_set_default_verify_paths(result);
 #ifdef _WIN32
+		SSL_CTX_set_cert_verify_callback(result, verifyHttpChain, nullptr);
 		auto roots = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
 			CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG | CERT_STORE_READONLY_FLAG, L"ROOT");
 		if(!roots) throw CryptoException("Could not open system HTTPS trust store (Windows error " + std::to_string(GetLastError()) + ")");
