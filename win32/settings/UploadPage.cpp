@@ -33,6 +33,8 @@
 
 #include <dcpp/core/header/format.h>
 #include <dcpp/core/io/File.h>
+#include <dcpp/favorites/FavoriteManager.h>
+#include <dcpp/hub/ClientManager.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/share/ShareManager.h>
 #include <dcpp/core/version.h>
@@ -230,7 +232,11 @@ void UploadPage::handleRenameClicked() {
 			if(dlg.run() == IDOK) {
 				tstring line = dlg.getValue();
 				if (Util::stricmp(vName, line) != 0) {
-					ShareManager::getInstance()->renameDirectory(row->realPath, Text::fromT(line));
+					auto sm = ShareManager::getInstance();
+					const auto hubs = FavoriteManager::getInstance()->getShareProfilesWith(
+						getVirtualFolders(sm->validateVirtual(Text::fromT(line)), row->realPath));
+					sm->renameDirectory(row->realPath, Text::fromT(line));
+					offerProfileShare(Text::fromT(line), row->realPath, hubs);
 					directories->setText(i, 0, line);
 					row->virtualPath = Text::fromT(line);
 					directories->setText(i, 2, sizeText(row->realPath));
@@ -315,6 +321,41 @@ void UploadPage::watchScans() {
 	}, 1000);
 }
 
+StringList UploadPage::getVirtualFolders(const string& virtualName, const string& except) const {
+	StringList folders;
+	for(const auto& share: ShareManager::getInstance()->getDirectories()) {
+		if(Util::stricmp(share.first, virtualName) == 0 && Util::stricmp(share.second, except) != 0) {
+			folders.push_back(share.second);
+		}
+	}
+	return folders;
+}
+
+void UploadPage::offerProfileShare(const string& virtualName, const string& realPath, const FavoriteHubEntryList& hubs) {
+	if(hubs.empty()) {
+		return;
+	}
+	tstring names;
+	for(const auto hub: hubs) {
+		if(!names.empty()) {
+			names += _T("\r\n");
+		}
+		names += Text::toT(hub->getName().empty() ? hub->getServer() : hub->getName());
+	}
+	const auto name = Text::toT(virtualName);
+	if(dwt::MessageBox(this).show(str(TF_("These favorite hubs share \"%1%\" with their own share profile:\r\n\r\n%2%\r\n\r\n"
+		"Share the folder you added to \"%1%\" on them as well? If not, they no longer see \"%1%\" until the "
+		"folder is added to their share profile (Favorite hubs > Properties).") % name % names),
+		_T(APPNAME) _T(" ") _T(VERSIONSTRING), dwt::MessageBox::BOX_YESNO, dwt::MessageBox::BOX_ICONQUESTION) != IDYES)
+	{
+		return;
+	}
+	for(const auto hub: hubs) {
+		FavoriteManager::getInstance()->addShareDirectory(hub, realPath);
+	}
+	ClientManager::getInstance()->infoUpdated();
+}
+
 void UploadPage::addDirectory(const tstring& aPath) {
 	tstring path = aPath;
 	if( path[ path.length() -1 ] != _T('\\') )
@@ -334,10 +375,13 @@ void UploadPage::addDirectory(const tstring& aPath) {
 					}
 				}
 				const string aPath = Text::fromT(path);
+				const auto hubs = FavoriteManager::getInstance()->getShareProfilesWith(
+					getVirtualFolders(sm->validateVirtual(aLine), aPath));
 				ShareManager::getInstance()->addDirectory(aPath, aLine);
 				addRow(aLine, aPath);
 				refreshTotalSize();
 				watchScans();
+				offerProfileShare(aLine, aPath, hubs);
 			}
 			break;
 		}

@@ -353,7 +353,8 @@ void FavHubProperties::fillShareFolders() {
 	updatingShareFolders = true;
 	selectedShareDirectories.clear();
 
-	std::map<string, std::set<string>> grouped;
+	// Virtual names are case-insensitive: folders shared as "Movies" and "movies" are one folder.
+	std::map<string, std::set<string>, noCaseStringLess> grouped;
 	for(const auto& item: ShareManager::getInstance()->getDirectories()) {
 		grouped[item.first].insert(item.second);
 	}
@@ -362,18 +363,18 @@ void FavHubProperties::fillShareFolders() {
 		tstring paths;
 		int64_t size = 0;
 		bool checked = !entry->hasShareProfile();
+		size_t included = 0;
 
 		if(entry->hasShareProfile()) {
-			checked = true;
 			for(const auto& path: group.second) {
 				auto found = find_if(entry->getShareDirectories().begin(), entry->getShareDirectories().end(), [&path](const string& allowed) {
 					return Util::stricmp(path, allowed) == 0;
 				});
-				if(found == entry->getShareDirectories().end()) {
-					checked = false;
-					break;
+				if(found != entry->getShareDirectories().end()) {
+					++included;
 				}
 			}
+			checked = included == group.second.size();
 		}
 
 		for(const auto& path: group.second) {
@@ -387,7 +388,13 @@ void FavHubProperties::fillShareFolders() {
 			}
 		}
 
-		auto item = shareFolders->insert(Text::toT(group.first), nullptr);
+		// A virtual folder is shared on the hub only with all of its folders; say why one that has
+		// some of them in the profile isn't.
+		auto name = Text::toT(group.first);
+		if(!checked && included > 0) {
+			name += _T(" ") + str(TF_("(%1% of %2% folders)") % included % group.second.size());
+		}
+		auto item = shareFolders->insert(name, nullptr);
 		shareFolders->setText(item, 1, paths);
 		shareFolders->setText(item, 2, Text::toT(Util::formatBytes(size)));
 		shareFolderPaths.emplace(item, group.second);

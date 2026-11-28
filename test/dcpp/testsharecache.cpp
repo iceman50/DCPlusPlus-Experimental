@@ -1485,6 +1485,52 @@ bool waitForShareScans() {
 
 }
 
+TEST_F(ShareCacheTest, a_folder_joining_a_virtual_name_can_join_the_profiles_that_share_it) {
+	// Sharing settings ask which hubs share a virtual name before a folder joins it: those whose
+	// profile has every folder already under the name. Adding the new folder keeps them sharing it.
+	auto sm = ShareManager::getInstance();
+	auto fm = FavoriteManager::getInstance();
+	FavoriteHubEntry all, part, none, unrestricted;
+	all.setServer("adc://all.example.invalid");
+	all.setShareDirectories({ sharePath });
+	part.setServer("adc://part.example.invalid");
+	part.setShareDirectories({ secondSharePath });
+	none.setServer("adc://none.example.invalid");
+	none.setShareDirectories({});
+	unrestricted.setServer("adc://unrestricted.example.invalid");
+	for(auto hub: { &all, &part, &none, &unrestricted }) fm->addFavorite(*hub);
+
+	auto hubs = fm->getShareProfilesWith({ sharePath });
+	ASSERT_EQ(1u, hubs.size());
+	EXPECT_EQ("adc://all.example.invalid", hubs.front()->getServer());
+	EXPECT_TRUE(fm->getShareProfilesWith({}).empty());
+	EXPECT_TRUE(fm->getShareProfilesWith({ sharePath, secondSharePath }).empty());
+
+	cacheFile(sharePath + "first.bin", "first folder");
+	cacheFile(secondSharePath + "second.bin", "second folder");
+	sm->addDirectory(sharePath, "Merged");
+	sm->addDirectory(secondSharePath, "Merged");
+	ASSERT_TRUE(waitForShareScans());
+	// Merged with a folder it doesn't have, the hub no longer sees the name...
+	EXPECT_EQ(0u, sm->getSharedFiles("adc://all.example.invalid"));
+	// ...until the folder joins its profile.
+	fm->addShareDirectory(hubs.front(), secondSharePath);
+	EXPECT_EQ(2u, sm->getSharedFiles("adc://all.example.invalid"));
+	std::set<string> directories;
+	ASSERT_TRUE(fm->getHubShareDirectories("adc://all.example.invalid", directories));
+	EXPECT_EQ((std::set<string> { sharePath, secondSharePath }), directories);
+
+	// A favorite without a profile keeps sharing everything; one that is gone is left alone.
+	auto open = fm->getFavoriteHubEntry("adc://unrestricted.example.invalid");
+	ASSERT_NE(nullptr, open);
+	fm->addShareDirectory(open, sharePath);
+	EXPECT_FALSE(open->hasShareProfile());
+	FavoriteHubEntry stray;
+	stray.setShareDirectories({});
+	fm->addShareDirectory(&stray, sharePath);
+	EXPECT_TRUE(stray.getShareDirectories().empty());
+}
+
 TEST_F(ShareCacheTest, a_file_shared_from_two_folders_is_found_through_either_folders_profile) {
 	// The share index keeps one copy of a file shared twice. A hub whose profile has only the
 	// other folder lists that copy, so it must find, count and serve it as well.

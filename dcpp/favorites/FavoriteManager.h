@@ -101,6 +101,12 @@ public:
 	 * address a favorite had earlier in this session keeps that favorite's profile.
 	 */
 	bool getHubShareDirectories(const string& aServer, std::set<string>& directories) const;
+	/** The favorites whose share profile has every one of these shared folders, so that they share
+	 * the virtual folder the folders make up. None for an empty list. */
+	FavoriteHubEntryList getShareProfilesWith(const StringList& directories) const;
+	/** Add a shared folder to a favorite's share profile; nothing for a favorite that is gone or
+	 * has no profile. */
+	void addShareDirectory(FavoriteHubEntry* entry, const string& directory);
 	/** Change a favorite hub while holding the favorites lock, then save. Share
 	 * lookups on network threads never see a half-changed entry. An entry that is
 	 * not stored yet is just changed (and not saved). */

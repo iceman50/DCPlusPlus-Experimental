@@ -65,6 +65,11 @@ private:
 	void refreshSizes();
 	void watchScans();
 	void addDirectory(const tstring& aPath);
+	/** The folders already shared under a virtual name, other than `except`. */
+	StringList getVirtualFolders(const string& virtualName, const string& except = Util::emptyString) const;
+	/** A folder joined a virtual name: offer to add it to the share profiles of the hubs that
+	 * shared that name, which otherwise stop seeing the name. */
+	void offerProfileShare(const string& virtualName, const string& realPath, const FavoriteHubEntryList& hubs);
 };
 
 #endif // !defined(DCPLUSPLUS_WIN32_UPLOAD_PAGE_H)

@@ -756,6 +756,41 @@ bool FavoriteManager::getHubShareDirectories(const string& aServer, std::set<str
 	return false;
 }
 
+FavoriteHubEntryList FavoriteManager::getShareProfilesWith(const StringList& directories) const {
+	FavoriteHubEntryList result;
+	if(directories.empty()) {
+		return result;
+	}
+	Lock l(cs);
+	for(auto hub: favoriteHubs) {
+		if(!hub->hasShareProfile()) {
+			continue;
+		}
+		const auto& allowed = hub->getShareDirectories();
+		if(std::all_of(directories.begin(), directories.end(), [&allowed](const string& directory) {
+			return std::any_of(allowed.begin(), allowed.end(), [&directory](const string& path) {
+				return Util::stricmp(path, directory) == 0;
+			});
+		})) {
+			result.push_back(hub);
+		}
+	}
+	return result;
+}
+
+void FavoriteManager::addShareDirectory(FavoriteHubEntry* entry, const string& directory) {
+	{
+		Lock l(cs);
+		if(find(favoriteHubs.begin(), favoriteHubs.end(), entry) == favoriteHubs.end() || !entry->hasShareProfile()) {
+			return;
+		}
+		auto directories = entry->getShareDirectories();
+		directories.insert(directory);
+		entry->setShareDirectories(directories);
+	}
+	save();
+}
+
 void FavoriteManager::mergeHubSettings(const FavoriteHubEntry& entry, HubSettings& settings) const {
 	// apply group settings first.
 	const string& name = entry.getGroup();
