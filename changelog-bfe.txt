@@ -1,4 +1,5 @@
 == Unreleased - after 0.8842-RC4 !!!Experimental!!! ==
+* Find, count and serve a file shared from two folders on a favorite hub whose share profile has only one of them: the share keeps one copy of such a file, and when that copy was in the other folder, the hub listed the file but left it out of its share size, didn't find it in TTH searches and refused to upload it. Temporary shares, such as files dropped into chat, now also follow a hub however its address is written, as share profiles do (iceman50)
 * Keep a tab's last options in view in a short Experimental window: a group that fills its column no longer grows past the bottom of the window when the other column is taller, which put the package notes on the Icons tab out of view below the package list (iceman50)
 * Size the theme list on the Themes tab of View > Experimental for its longest theme from the start, instead of widening it the first time any option on the tab changed (iceman50)
 * Draw the sunken edge around the log, chat, text boxes and lists in the theme's border color: in a dark theme Windows drew it in its light system colors, with a white line along the right and bottom (iceman50)

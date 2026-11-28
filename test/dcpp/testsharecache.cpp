@@ -22,6 +22,7 @@
 #include <dcpp/bbs/BBSManager.h>
 #include <dcpp/search/SearchManager.h>
 #include <dcpp/share/ShareManager.h>
+#include <dcpp/hash/value/HashBloom.h>
 #include <dcpp/hash/HashManager.h>
 #include <dcpp/transfer/upload/UploadManager.h>
 #include <dcpp/queue/QueueManager.h>
@@ -609,6 +610,13 @@ TEST_F(ShareCacheTest, temp_shares_are_searchable_and_downloadable_only_on_their
 		std::make_pair(path, static_cast<int64_t>(contents.size())));
 	EXPECT_EQ(sm->toRealWithSize("TTH/" + tree.getRoot().toBase32(), nmdcRoute),
 		std::make_pair(path, static_cast<int64_t>(contents.size())));
+	// The hub however its address is written, as for share profiles.
+	const string nmdcRouteWritten = "nmdc://LEGACY.example.invalid:411/";
+	EXPECT_EQ(sm->toRealWithSize("TTH/" + tree.getRoot().toBase32(), nmdcRouteWritten),
+		std::make_pair(path, static_cast<int64_t>(contents.size())));
+	EXPECT_EQ(sm->getRealPaths(tree.getRoot(), nmdcRouteWritten), StringList { path });
+	EXPECT_EQ(sm->search(StringList { "TR" + tree.getRoot().toBase32() }, 10, nmdcRouteWritten).size(), 1U);
+	EXPECT_THROW(sm->toRealWithSize("TTH/" + tree.getRoot().toBase32(), "nmdcs://legacy.example.invalid"), ShareException);
 	EXPECT_THROW(sm->toRealWithSize("TTH/" + tree.getRoot().toBase32(), otherRoute), ShareException);
 	const auto resolved = sm->resolveFile("TTH/" + tree.getRoot().toBase32(), matchingRoute);
 	EXPECT_EQ(resolved.realPath, path);
@@ -1376,6 +1384,31 @@ TEST_F(ShareCacheTest, streamed_xml_respects_an_explicit_empty_hub_profile) {
 	EXPECT_NE(string::npos, xml.find("</FileListing>"));
 }
 
+TEST_F(ShareCacheTest, a_list_for_no_hub_is_empty_compressed_or_not) {
+	// A connection whose hub is unknown is refused files; its lists, compressed or not, hold
+	// nothing either.
+	populateShare();
+	auto sm = ShareManager::getInstance();
+	auto opened = sm->openXmlList(Util::emptyString);
+	string xml;
+	char buffer[4096];
+	for(;;) {
+		size_t n = sizeof(buffer);
+		const auto produced = opened.first->read(buffer, n);
+		if(!produced) break;
+		xml.append(buffer, produced);
+	}
+	EXPECT_NE(string::npos, xml.find("</FileListing>"));
+	EXPECT_EQ(string::npos, xml.find("file.bin"));
+	EXPECT_EQ(sm->getListFile(Util::emptyString), [&] {
+		FavoriteHubEntry hub;
+		hub.setServer("adc://empty-list.example");
+		hub.setShareDirectories({});
+		FavoriteManager::getInstance()->addFavorite(hub);
+		return sm->getListFile(hub.getServer());
+	}());
+}
+
 #ifdef _WIN32
 TEST_F(ShareCacheTest, private_storage_cannot_be_added_as_public_or_temporary_share) {
 	auto sm = ShareManager::getInstance();
@@ -1450,6 +1483,57 @@ bool waitForShareScans() {
 	return false;
 }
 
+}
+
+TEST_F(ShareCacheTest, a_file_shared_from_two_folders_is_found_through_either_folders_profile) {
+	// The share index keeps one copy of a file shared twice. A hub whose profile has only the
+	// other folder lists that copy, so it must find, count and serve it as well.
+	auto sm = ShareManager::getInstance();
+	const string contents = "the same file in two shared folders";
+	const auto first = cacheFile(sharePath + "same.bin", contents);
+	cacheFile(secondSharePath + "same.bin", contents);
+	sm->addDirectory(sharePath, "First");
+	sm->addDirectory(secondSharePath, "Second");
+	ASSERT_TRUE(waitForShareScans());
+
+	for(const auto& folder: { sharePath, secondSharePath }) {
+		const string url = folder == sharePath ? "adc://first.example.invalid" : "adc://second.example.invalid";
+		FavoriteHubEntry hub;
+		hub.setServer(url);
+		hub.setShareDirectories({ folder });
+		FavoriteManager::getInstance()->addFavorite(hub);
+
+		EXPECT_EQ(1u, sm->getSharedFiles(url)) << folder;
+		EXPECT_EQ(first.size, sm->getShareSizeForHub(url)) << folder;
+		EXPECT_EQ(1u, sm->search(StringList { "TR" + first.tth.toBase32() }, 10, url).size()) << folder;
+		// The hub's bloom filter has every bit set that the file's TTH alone sets.
+		ByteVector bits, expected;
+		sm->getBloom(bits, 8, 1024, 24, url);
+		HashBloom only;
+		only.reset(8, 1024, 24);
+		only.add(first.tth);
+		only.copy_to(expected);
+		ASSERT_EQ(expected.size(), bits.size());
+		bool matches = true;
+		for(size_t i = 0; i < bits.size(); ++i) {
+			matches = matches && (bits[i] & expected[i]) == expected[i];
+		}
+		EXPECT_TRUE(matches) << folder;
+		try {
+			EXPECT_EQ(folder + "same.bin", sm->resolveFile("TTH/" + first.tth.toBase32(), url).realPath) << folder;
+		} catch(const ShareException& e) {
+			ADD_FAILURE() << folder << ": " << e.getError();
+		}
+	}
+
+	// A profile with neither folder still gets nothing.
+	FavoriteHubEntry neither;
+	neither.setServer("adc://neither.example.invalid");
+	neither.setShareDirectories({});
+	FavoriteManager::getInstance()->addFavorite(neither);
+	EXPECT_EQ(0u, sm->getSharedFiles(neither.getServer()));
+	EXPECT_TRUE(sm->search(StringList { "TR" + first.tth.toBase32() }, 10, neither.getServer()).empty());
+	EXPECT_THROW(sm->resolveFile("TTH/" + first.tth.toBase32(), neither.getServer()), ShareException);
 }
 
 TEST_F(ShareCacheTest, added_folders_are_scanned_in_the_background) {

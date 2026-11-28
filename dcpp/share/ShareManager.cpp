@@ -295,9 +295,8 @@ bool ShareManager::isFileAllowed(const Directory::File& file, const ShareAccess&
 string ShareManager::toVirtual(const TTHValue& tth, const string& hubUrl, const CID& user) const {
 	auto access = getShareAccess(hubUrl);
 	RLock l(cs);
-	auto i = tthIndex.find(tth);
-	if(i != tthIndex.end() && isFileAllowed(*i->second, access)) {
-		return i->second->getADCPath();
+	if(const auto file = findSharedFile(tth, access)) {
+		return file->getADCPath();
 	}
 	if(findTempShare(tth, &hubUrl, nullptr, user)) return "TTH/" + tth.toBase32();
 	throw ShareException(UserConnection::FILE_NOT_AVAILABLE);
@@ -371,9 +370,9 @@ ShareManager::ResolvedFileInfo ShareManager::resolveFileLocked(const string& vir
 
 	if(virtualFile.compare(0, 4, "TTH/") == 0) {
 		const TTHValue tth(virtualFile.substr(4));
-		auto i = tthIndex.find(tth);
-		if(i != tthIndex.end() && isFileAllowed(*i->second, access) && !pft::isPrivateLocation(i->second->getRealPath())) {
-			return { i->second->getRealPath(), i->second->getSize(), tth, false, 0, false };
+		const auto file = findSharedFile(tth, access);
+		if(file && !pft::isPrivateLocation(file->getRealPath())) {
+			return { file->getRealPath(), file->getSize(), tth, false, 0, false };
 		}
 		if(const auto temp = findTempShare(tth, &hubUrl, nullptr, user)) {
 			if(pft::isPrivateLocation(temp->realPath))
@@ -447,6 +446,7 @@ StringList ShareManager::getRealPaths(const TTHValue& tth, const string& hubUrl,
 		for(const auto& dir: directories) {
 			collect(*dir.second);
 		}
+		const auto hubKey = Util::hubUrlKey(hubUrl);
 		for(const auto& temp: tempShares) {
 			if(tempShareExpired(temp, GET_TICK()))
 				continue;
@@ -454,7 +454,7 @@ StringList ShareManager::getRealPaths(const TTHValue& tth, const string& hubUrl,
 				continue;
 			if(!temp.exactOnly && !SETTING(ENABLE_RTF_TEMP_SHARES))
 				continue;
-			if(temp.tth == tth && Util::stricmp(temp.hubUrl, hubUrl) == 0 && tempShareVisibleTo(temp, user) &&
+			if(temp.tth == tth && temp.hubKey == hubKey && tempShareVisibleTo(temp, user) &&
 				std::none_of(ret.begin(), ret.end(), [&temp](const string& path) {
 					return Util::stricmp(path, temp.realPath) == 0;
 				}))
@@ -525,18 +525,19 @@ bool ShareManager::addValidatedTempShare(const string& realPath, int64_t size, u
 	} catch(...) {
 		return false;
 	}
+	const auto hubKey = Util::hubUrlKey(hubUrl);
 	WLock l(cs);
 	// Protocol documents are for the whole hub; only chat attachments have a recipient.
 	const auto scope = exactOnly ? CID() : recipient;
 	auto existing = std::find_if(tempShares.begin(), tempShares.end(), [&](const TempShareInfo& item) {
-		return item.tth == tth && item.exactOnly == exactOnly && Util::stricmp(item.hubUrl, hubUrl) == 0 &&
+		return item.tth == tth && item.exactOnly == exactOnly && item.hubKey == hubKey &&
 			item.recipient == scope;
 	});
 	if(existing != tempShares.end()) {
 		// Reuse is an access: move the entry to the newest end so it isn't the next
 		// item evicted immediately after being inserted into another draft.
 		tempShares.erase(existing);
-		tempShares.push_back({ realPath, hubUrl, tth, size, timestamp, exactOnly, GET_TICK(), scope });
+		tempShares.push_back({ realPath, hubUrl, tth, size, timestamp, exactOnly, GET_TICK(), scope, hubKey });
 	} else {
 		const auto maxTempShares = exactOnly ? size_t(1024) :
 			static_cast<size_t>(std::max(1, SETTING(RTF_TEMP_SHARE_LIMIT)));
@@ -549,7 +550,7 @@ bool ShareManager::addValidatedTempShare(const string& realPath, int64_t size, u
 			tempShares.erase(oldest);
 			--count;
 		}
-		tempShares.push_back({ realPath, hubUrl, tth, size, timestamp, exactOnly, GET_TICK(), scope });
+		tempShares.push_back({ realPath, hubUrl, tth, size, timestamp, exactOnly, GET_TICK(), scope, hubKey });
 	}
 	return true;
 }
@@ -557,10 +558,11 @@ bool ShareManager::addValidatedTempShare(const string& realPath, int64_t size, u
 bool ShareManager::isTempShare(const TTHValue& tth, const string& realPath,
 	const string& hubUrl, const CID& recipient) const noexcept
 {
+	const auto hubKey = Util::hubUrlKey(hubUrl);
 	RLock l(cs);
 	return std::any_of(tempShares.begin(), tempShares.end(), [&](const TempShareInfo& item) {
 		return !item.exactOnly && !tempShareExpired(item, GET_TICK()) && item.tth == tth && Util::stricmp(item.realPath, realPath) == 0 &&
-			Util::stricmp(item.hubUrl, hubUrl) == 0 && item.recipient == recipient;
+			item.hubKey == hubKey && item.recipient == recipient;
 	});
 }
 
@@ -576,11 +578,12 @@ vector<ShareManager::TempShareInfo> ShareManager::getTempShares() const {
 bool ShareManager::removeTempShare(const string& realPath, const TTHValue& tth,
 	const string& hubUrl, const CID& recipient) noexcept
 {
+	const auto hubKey = Util::hubUrlKey(hubUrl);
 	WLock l(cs);
 	const auto oldSize = tempShares.size();
 	tempShares.erase(std::remove_if(tempShares.begin(), tempShares.end(), [&](const TempShareInfo& item) {
 		return !item.exactOnly && item.tth == tth && Util::stricmp(item.realPath, realPath) == 0 &&
-			Util::stricmp(item.hubUrl, hubUrl) == 0 && item.recipient == recipient;
+			item.hubKey == hubKey && item.recipient == recipient;
 	}), tempShares.end());
 	return tempShares.size() != oldSize;
 }
@@ -588,11 +591,12 @@ bool ShareManager::removeTempShare(const string& realPath, const TTHValue& tth,
 bool ShareManager::removeTTHOnlyShare(const string& realPath, const TTHValue& tth,
 	const string& hubUrl) noexcept
 {
+	const auto hubKey = Util::hubUrlKey(hubUrl);
 	WLock l(cs);
 	const auto oldSize = tempShares.size();
 	tempShares.erase(std::remove_if(tempShares.begin(), tempShares.end(), [&](const TempShareInfo& item) {
 		return item.exactOnly && item.tth == tth && Util::stricmp(item.realPath, realPath) == 0 &&
-			Util::stricmp(item.hubUrl, hubUrl) == 0;
+			item.hubKey == hubKey;
 	}), tempShares.end());
 	return tempShares.size() != oldSize;
 }
@@ -778,9 +782,8 @@ void ShareManager::finishChatAttachment(PendingChatAttachment request, const TTH
 		bool permanentlyVisible = false;
 		{
 			RLock l(cs);
-			auto i = tthIndex.find(tth);
-			permanentlyVisible = i != tthIndex.end() && i->second->getSize() == request.size &&
-				isFileAllowed(*i->second, access);
+			const auto file = findSharedFile(tth, access);
+			permanentlyVisible = file && file->getSize() == request.size;
 		}
 
 		if(permanentlyVisible) {
@@ -913,8 +916,8 @@ bool ShareManager::validateChatAttachment(const TTHValue& tth, int64_t size,
 		{
 			RLock l(cs);
 			auto i = tthIndex.find(tth);
-			if(i != tthIndex.end() && i->second->getSize() == size &&
-				(hubUrl.empty() || isFileAllowed(*i->second, access))) {
+			const auto file = hubUrl.empty() ? (i != tthIndex.end() ? i->second : nullptr) : findSharedFile(tth, access);
+			if(file && file->getSize() == size) {
 				return true;
 			}
 			if(!hubUrl.empty()) {
@@ -965,8 +968,7 @@ optional<TTHValue> ShareManager::getTTH(const string& virtualFile, const string&
 	RLock l(cs);
 	if(virtualFile.compare(0, 4, "TTH/") == 0) {
 		const TTHValue tth(virtualFile.substr(4));
-		auto i = tthIndex.find(tth);
-		if((i != tthIndex.end() && isFileAllowed(*i->second, access)) || findTempShare(tth, &hubUrl, nullptr, user)) return tth;
+		if(findSharedFile(tth, access) || findTempShare(tth, &hubUrl, nullptr, user)) return tth;
 		throw ShareException(UserConnection::FILE_NOT_AVAILABLE);
 	}
 	auto& file = findFile(virtualFile);
@@ -1065,8 +1067,8 @@ AdcCommand ShareManager::getFileInfo(const string& aFile, const string& hubUrl, 
 
 	TTHValue val(aFile.substr(4));
 	RLock l(cs);
-	auto i = tthIndex.find(val);
-	if(i == tthIndex.end() || !isFileAllowed(*i->second, access)) {
+	const auto shared = findSharedFile(val, access);
+	if(!shared) {
 		if(const auto temp = findTempShare(val, &hubUrl, nullptr, user)) {
 			AdcCommand cmd(AdcCommand::CMD_RES);
 			cmd.addParam("FN", aFile);
@@ -1077,7 +1079,7 @@ AdcCommand ShareManager::getFileInfo(const string& aFile, const string& hubUrl, 
 		throw ShareException(UserConnection::FILE_NOT_AVAILABLE);
 	}
 
-	const Directory::File& f = *i->second;
+	const Directory::File& f = *shared;
 	AdcCommand cmd(AdcCommand::CMD_RES);
 	cmd.addParam("FN", f.getADCPath());
 	cmd.addParam("SI", Util::toString(f.getSize()));
@@ -1144,12 +1146,13 @@ bool ShareManager::tempShareVisibleTo(const TempShareInfo& item, const CID& user
 const ShareManager::TempShareInfo* ShareManager::findTempShare(const TTHValue& tth,
 	const string* hubUrl, const bool* exactOnly, const CID& user) const noexcept
 {
+	const auto hubKey = hubUrl ? Util::hubUrlKey(*hubUrl) : string();
 	for(auto i = tempShares.rbegin(); i != tempShares.rend(); ++i) {
 		if(tempShareExpired(*i, GET_TICK()))
 			continue;
 		if(!i->exactOnly && !SETTING(ENABLE_RTF_TEMP_SHARES)) continue;
 		if(!tempShareVisibleTo(*i, user)) continue;
-		if(i->tth == tth && (!hubUrl || Util::stricmp(i->hubUrl, *hubUrl) == 0) &&
+		if(i->tth == tth && (!hubUrl || i->hubKey == hubKey) &&
 			(!exactOnly || i->exactOnly == *exactOnly)) return &*i;
 	}
 	return nullptr;
@@ -1529,17 +1532,54 @@ ShareManager::ShareTotals ShareManager::getTotals(const ShareAccess& access) con
 	// Hubs ask for their totals with every info update; a profile's totals are counted again only
 	// after the share changed. Called under the shared share lock, so the cache has its own lock.
 	FastLock l(totalsCs);
-	auto& totals = profileTotals[getProfileKey(access)];
-	if(totals.version != indexVersion) {
-		totals = { indexVersion, 0, 0 };
-		for(const auto& item: tthIndex) {
-			if(isFileAllowed(*item.second, access)) {
-				totals.size += item.second->getSize();
-				++totals.files;
+	return getProfileIndex(access).totals;
+}
+
+const ShareManager::ProfileIndex& ShareManager::getProfileIndex(const ShareAccess& access) const {
+	auto& index = profileIndexes[getProfileKey(access)];
+	if(index.totals.version == indexVersion) {
+		return index;
+	}
+
+	index = ProfileIndex();
+	index.totals.version = indexVersion;
+	// Every file in the profile's folders counts once: at the indexed copy when the profile has
+	// that, otherwise at the first copy of its own.
+	std::function<void (const Directory&)> walk = [&](const Directory& dir) {
+		for(const auto& file: dir.files) {
+			if(!file.tth) continue;
+			auto i = tthIndex.find(*file.tth);
+			if(i == tthIndex.end()) continue;
+			if(i->second != &file && (isFileAllowed(*i->second, access) || !index.others.emplace(*file.tth, &file).second)) {
+				continue;
 			}
+			index.totals.size += file.getSize();
+			++index.totals.files;
+		}
+		for(const auto& child: dir.directories) {
+			walk(*child.second);
+		}
+	};
+	for(const auto& root: directories) {
+		if(isVirtualAllowed(root.first, access)) {
+			walk(*root.second);
 		}
 	}
-	return totals;
+	return index;
+}
+
+const ShareManager::Directory::File* ShareManager::findSharedFile(const TTHValue& tth, const ShareAccess& access) const {
+	auto i = tthIndex.find(tth);
+	if(i == tthIndex.end()) {
+		return nullptr;
+	}
+	if(isFileAllowed(*i->second, access)) {
+		return i->second;
+	}
+	FastLock l(totalsCs);
+	const auto& others = getProfileIndex(access).others;
+	auto other = others.find(tth);
+	return other != others.end() ? other->second : nullptr;
 }
 
 int64_t ShareManager::getShareSizeForHub(const string& hubUrl) const {
@@ -2713,6 +2753,12 @@ void ShareManager::getBloom(ByteVector& v, size_t k, size_t m, size_t h, const s
 			bloom.add(item.first);
 		}
 	}
+	if(!access.unrestricted) {
+		FastLock tl(totalsCs);
+		for(const auto& other: getProfileIndex(access).others) {
+			bloom.add(other.first);
+		}
+	}
 	bloom.copy_to(v);
 }
 
@@ -2992,7 +3038,8 @@ private:
 
 std::pair<std::unique_ptr<InputStream>, int64_t> ShareManager::openXmlList(const string& hubUrl) {
 	// The uncompressed list is read back from the compressed one, so it is never built in memory.
-	const auto list = getList(hubUrl.empty() ? ShareAccess { true, { } } : getShareAccess(hubUrl));
+	// An unknown hub gets the empty list, as for the compressed one (getListFile).
+	const auto list = getList(getShareAccess(hubUrl));
 	if(list.path.empty()) {
 		throw ShareException(UserConnection::FILE_NOT_AVAILABLE);
 	}
@@ -3543,12 +3590,13 @@ void ShareManager::appendTempSearchResults(SearchResultList& results, SearchQuer
 	}
 
 	vector<TempShareInfo> candidates;
+	const auto hubKey = Util::hubUrlKey(hubUrl);
 	{
 		RLock l(cs);
 		for(const auto& item: tempShares) {
 			// Private-chat attachments never answer searches: a search does not prove
 			// who is asking, and the recipient downloads straight from the message.
-			if(!tempShareExpired(item, GET_TICK()) && !item.recipient && Util::stricmp(item.hubUrl, hubUrl) == 0)
+			if(!tempShareExpired(item, GET_TICK()) && !item.recipient && item.hubKey == hubKey)
 				candidates.push_back(item);
 		}
 	}
@@ -3599,10 +3647,9 @@ SearchResultList ShareManager::search(SearchQuery&& query, size_t maxResults,
 		RLock l(cs);
 
 		if(query.root) {
-			auto item = tthIndex.find(*query.root);
-			if(item != tthIndex.end() && isFileAllowed(*item->second, access)) {
-				results.push_back(new SearchResult(SearchResult::TYPE_FILE, item->second->getSize(),
-					item->second->getParent()->getFullName() + item->second->getName(), *item->second->tth));
+			if(const auto file = findSharedFile(*query.root, access)) {
+				results.push_back(new SearchResult(SearchResult::TYPE_FILE, file->getSize(),
+					file->getParent()->getFullName() + file->getName(), *file->tth));
 				addHits(1);
 			}
 		} else if(std::all_of(query.includeInit.begin(), query.includeInit.end(),

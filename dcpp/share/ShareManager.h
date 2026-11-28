@@ -86,6 +86,8 @@ public:
 		/** The one user a private-chat attachment is for; zero for everyone on the hub.
 		 * Such entries never answer searches and upload only to that user. */
 		CID recipient = CID();
+		/** Util::hubUrlKey(hubUrl): the hub however its address is written. */
+		string hubKey;
 	};
 	struct ChatAttachmentInfo {
 		string realPath;
@@ -491,11 +493,22 @@ private:
 		int64_t size = 0;
 		size_t files = 0;
 	};
-	/** By profile key, valid while version == indexVersion. Guarded by totalsCs (filled under the
-	 * shared share lock, so several readers may update it at once). */
-	mutable unordered_map<string, ShareTotals> profileTotals;
+	/** What a share profile shares. tthIndex keeps one copy of a file shared from several folders;
+	 * when that copy is in a folder the profile doesn't have, `others` holds one of its own. */
+	struct ProfileIndex {
+		ShareTotals totals;
+		unordered_map<TTHValue, const Directory::File*> others;
+	};
+	/** By profile key, valid while totals.version == indexVersion. Guarded by totalsCs (filled under
+	 * the shared share lock, so several readers may update it at once). */
+	mutable unordered_map<string, ProfileIndex> profileIndexes;
 	mutable FastCriticalSection totalsCs;
 	ShareTotals getTotals(const ShareAccess& access) const;
+	/** Requires cs and totalsCs. */
+	const ProfileIndex& getProfileIndex(const ShareAccess& access) const;
+	/** The copy of a shared file a hub with this access gets: the indexed one, or one in the
+	 * profile's folders when the indexed copy is elsewhere. Valid while cs is held. */
+	const Directory::File* findSharedFile(const TTHValue& tth, const ShareAccess& access) const;
 
 	vector<TempShareInfo> tempShares;
 	static bool tempShareExpired(const TempShareInfo& item, uint64_t tick) noexcept;
