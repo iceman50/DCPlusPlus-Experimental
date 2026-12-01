@@ -85,6 +85,25 @@ void checkParagraphs(dwt::RichTextBox* box) {
 	check(format.wAlignment == PFA_LEFT, "Announcement alignment leaked into normal chat");
 	check(format.dxStartIndent == 0 && format.dxRightIndent == 0, "Announcement margins leaked into normal chat");
 }
+
+// With "Hide pointer while typing" on, Rich Edit hides the pointer when the paragraph break is
+// inserted; under a menu's mouse capture nothing shows it again until the menu closes.
+void checkPointer(dwt::RichTextBox* box) {
+	BOOL vanish = FALSE;
+	::SystemParametersInfo(SPI_GETMOUSEVANISH, 0, &vanish, 0);
+	box->setText(L"");
+	box->addTextSteadyBatch({ L"{\\urtf1 First message}" }, true);
+	const auto arrow = ::LoadCursor(nullptr, IDC_ARROW);
+	::SetCursor(arrow);
+	box->addTextSteadyBatch({ L"{\\urtf1 Message received while a menu is open}" }, true);
+	check(::GetCursor() == arrow, "Appending a chat message hid the mouse pointer");
+	// A pointer already hidden by the user's typing stays hidden.
+	::SetCursor(nullptr);
+	box->addTextSteadyBatch({ L"{\\urtf1 Message received while typing}" }, true);
+	check(!::GetCursor(), "Appending a chat message showed a pointer hidden by typing");
+	::SetCursor(arrow);
+	if(!vanish) std::puts("Note: \"Hide pointer while typing\" is off, so the pointer check is not exercised.");
+}
 }
 
 int dwtMain(dwt::Application&) {
@@ -97,8 +116,9 @@ int dwtMain(dwt::Application&) {
 		checkBatches(box, L"\\par\n", L'\r');
 		checkBatches(box, L"", L'\r', true);
 		checkParagraphs(box);
+		checkPointer(box);
 		::DestroyWindow(window->handle());
-		std::puts("RichEdit batch, character range, trimming and paragraph checks passed.");
+		std::puts("RichEdit batch, character range, trimming, paragraph and pointer checks passed.");
 		return 0;
 	} catch(const std::exception& e) {
 		std::fprintf(stderr, "%s\n", e.what());

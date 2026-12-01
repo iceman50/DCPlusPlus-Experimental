@@ -285,6 +285,17 @@ std::vector<std::pair<int, int>> RichTextBox::addTextSteadyBatch(const std::vect
 	if(insertedLengths) insertedLengths->clear();
 	if(documents.empty()) return ranges;
 
+	/* Inserting plain text into a visible Rich Edit control (the paragraph break below) hides the
+	 * mouse pointer when "Hide pointer while typing" is on, as if the user had typed. Normally the
+	 * next mouse move shows it again, but while a menu holds the mouse capture Windows sends no
+	 * WM_SETCURSOR, so a message arriving with a menu open hid the pointer until the menu closed.
+	 * Restore a pointer that the insertion hid; leave one the user's own typing hid. Declared first
+	 * so it runs after every other restorer. */
+	struct RestoreCursor {
+		HCURSOR cursor = ::GetCursor();
+		~RestoreCursor() { if(cursor && !::GetCursor()) ::SetCursor(cursor); }
+	} restoreCursor;
+
 	HoldScroll hold { this };
 	/* RICHEDIT50W accepts plain RTF through EM_SETTEXTEX while read-only, but silently discards
 	 * embedded picture objects. Temporarily permit programmatic editing for the atomic, redraw-held

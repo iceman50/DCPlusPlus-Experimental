@@ -173,7 +173,20 @@ void SystemFrame::flushLog() {
 	addLines(batch);
 }
 
+string SystemFrame::appearanceKey() {
+	string key;
+	for(const auto setting: { SettingsManager::MAIN_FONT, SettingsManager::LOG_FONT })
+		key += SettingsManager::getInstance()->get(setting) + '\n';
+	for(const auto setting: { SettingsManager::LOG_COLOR, SettingsManager::LOG_BG_COLOR,
+		SettingsManager::SYSTEM_LOG_VERBOSE_COLOR, SettingsManager::SYSTEM_LOG_INFO_COLOR,
+		SettingsManager::SYSTEM_LOG_WARNING_COLOR, SettingsManager::SYSTEM_LOG_ERROR_COLOR,
+		SettingsManager::SYSTEM_LOG_AREA_COLOR, SettingsManager::MAX_SYSTEM_LOG_ITEMS })
+		key += Util::toString(SettingsManager::getInstance()->get(setting)) + '\n';
+	return key;
+}
+
 void SystemFrame::refreshLog() {
+	shownAppearance = appearanceKey();
 	const auto maxMessages = LogManager::getHistoryLimit();
 	while(messages.size() > maxMessages)
 		messages.pop_front();
@@ -291,9 +304,12 @@ void SystemFrame::on(Message, const LogMessagePtr& message) noexcept {
 }
 
 void SystemFrame::on(SettingsManagerListener::Save, SimpleXML&) noexcept {
+	// Settings are saved every few minutes and after every change in the Experimental window, but
+	// a refresh clears the log and builds all of it again, which holds up the window for a moment
+	// and shows only the messages kept for it. Do that only when the log's look has changed.
 	auto alive = logAlive;
 	callAsync([this, alive] {
-		if(alive->load())
+		if(alive->load() && appearanceKey() != shownAppearance)
 			refreshLog();
 	});
 }

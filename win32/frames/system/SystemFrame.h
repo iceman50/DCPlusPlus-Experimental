@@ -52,6 +52,8 @@ private:
 	std::deque<LogMessagePtr> pendingMessages;
 	bool logFlushScheduled;
 	std::shared_ptr<std::atomic_bool> logAlive;
+	/// The settings the log was last built from; empty until the first refresh.
+	string shownAppearance;
 
 	SystemFrame(TabViewPtr parent);
 	virtual ~SystemFrame();
@@ -62,6 +64,8 @@ private:
 	void addLines(const std::deque<LogMessagePtr>& batch, bool remember = true);
 	void flushLog();
 	void refreshLog();
+	/// Everything the look of the log depends on, so that a save that changed none of it can be ignored.
+	static string appearanceKey();
 	void openFile(const string& path) const;
 
 	bool handleContextMenu(const dwt::ScreenCoordinate& pt);
