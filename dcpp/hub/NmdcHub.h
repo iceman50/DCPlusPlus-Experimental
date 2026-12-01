@@ -109,6 +109,12 @@ private:
 	void clearUsers();
 	void onLine(const string& aLine, int statusFlags = ClientListener::FLAG_NORMAL) noexcept;
 
+	/** Advisory only: tells the user when the text this hub sends doesn't fit the encoding it is set
+	to use. The bytes are never decoded using the guess. */
+	void checkEncoding(const string& aLine) noexcept;
+	string encodingChecked;
+	int encodingChecks;
+
 	OnlineUser& getUser(const string& aNick);
 	OnlineUser* findUser(const string& aNick);
 	void putUser(const string& aNick);

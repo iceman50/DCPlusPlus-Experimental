@@ -119,7 +119,8 @@ NmdcHub::NmdcHub(const string& aHubURL, bool secure) :
 Client(aHubURL, '|', secure),
 supportFlags(0),
 lastUpdate(0),
-lastProtectedIPsUpdate(0)
+lastProtectedIPsUpdate(0),
+encodingChecks(0)
 {
 }
 
@@ -282,9 +283,44 @@ string NmdcHub::sanitizeStatusMessage(const string& line) {
 	return display;
 }
 
+void NmdcHub::checkEncoding(const string& aLine) noexcept {
+	// Look at a handful of lines per encoding setting, so a correctly configured hub costs nothing.
+	const int maxChecks = 20;
+	const string encoding = getEncoding();
+	if(encoding != encodingChecked) {
+		encodingChecked = encoding;
+		encodingChecks = 0;
+	}
+	if(encodingChecks >= maxChecks)
+		return;
+	if(std::none_of(aLine.begin(), aLine.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; }))
+		return;
+
+	++encodingChecks;
+	const bool validUtf8 = Text::validateUtf8(aLine);
+	const bool configuredUtf8 = Text::isUtf8Charset(encoding);
+	if(validUtf8 == configuredUtf8)
+		return;
+
+	encodingChecks = maxChecks;
+	if(validUtf8) {
+		fire(ClientListener::StatusMessage(), this,
+			_("This hub appears to send UTF-8 text, but it is set to use a different encoding, so accented and non-Latin "
+			"characters may look garbled. Set its encoding to 65001 (UTF-8) in the hub's Favorite Hubs properties."), ClientListener::FLAG_NORMAL);
+	} else {
+		fire(ClientListener::StatusMessage(), this,
+			_("This hub sent text that is not valid UTF-8, so it probably uses an older encoding that matches its language "
+			"(for example 1251 for Cyrillic, 1250 for Central European, 1253 for Greek, 1254 for Turkish, 932 for Japanese, "
+			"936 for Simplified Chinese, 949 for Korean, 950 for Traditional Chinese). Choose it in the hub's Favorite Hubs properties."),
+			ClientListener::FLAG_NORMAL);
+	}
+}
+
 void NmdcHub::onLine(const string& aLine, int statusFlags) noexcept {
 	if(aLine.length() == 0)
 		return;
+
+	checkEncoding(aLine);
 
 	if(aLine[0] != '$') {
 		// Stop reconnecting when the hub says we are banned during login.

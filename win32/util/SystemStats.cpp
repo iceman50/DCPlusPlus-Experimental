@@ -154,21 +154,27 @@ std::string report() {
 	if(gpus.empty()) line("GPU", "Unavailable");
 	for(const auto& gpu : gpus) line("GPU", gpu);
 	section("Storage");
-	// Query ready local volumes only: no network paths, labels, or serial numbers.
+	// Query ready local volumes only (fixed disks and removable media such as USB drives): no
+	// network paths, labels, or serial numbers.
 	const auto drives = GetLogicalDrives();
 	unsigned count = 0;
+	// An empty card reader or floppy drive must fail quietly instead of showing a "no disk" prompt.
+	DWORD oldErrorMode = 0;
+	const bool errorModeSet = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &oldErrorMode) != FALSE;
 	for(unsigned index = 0; index < 26; ++index) {
 		if(!(drives & (1UL << index))) continue;
 		wchar_t root[] = L"A:\\";
 		root[0] += static_cast<wchar_t>(index);
-		if(GetDriveTypeW(root) != DRIVE_FIXED) continue;
+		const auto type = GetDriveTypeW(root);
+		if(type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
 		ULARGE_INTEGER available {}, total {}, free {};
-		if(GetDiskFreeSpaceExW(root, &available, &total, &free)) {
+		if(GetDiskFreeSpaceExW(root, &available, &total, &free) && total.QuadPart) {
 			line(string(1, static_cast<char>('A' + index)) + ": ", bytes(total.QuadPart) +
-				" total / " + bytes(free.QuadPart) + " free");
+				" total / " + bytes(free.QuadPart) + " free" + (type == DRIVE_REMOVABLE ? " (removable)" : ""));
 			++count;
 		}
 	}
+	if(errorModeSet) SetThreadErrorMode(oldErrorMode, nullptr);
 	if(!count) line("DSK", "Unavailable");
 	section("Session");
 	FILETIME created {}, exited {}, kernel {}, user {}, now {};
