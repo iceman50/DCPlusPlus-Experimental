@@ -123,3 +123,5 @@ mingw/include/*.h
 /docs/
 dcpp/version-rev-id.inc
 docs/AGENTS.md
+patches/testing-build-lock.patch
+patches/libretranslate-translate.patch
