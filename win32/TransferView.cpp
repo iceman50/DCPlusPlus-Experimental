@@ -17,6 +17,10 @@
  */
 
 #include "stdafx.h"
+
+#include <map>
+#include <mutex>
+
 #include <dcpp/core/header/format.h>
 #include <dcpp/user/HintedUser.h>
 #include <dcpp/util/Util.h>
@@ -34,6 +38,7 @@
 #include <win32/TransferView.h>
 #include <win32/util/CountryFlags.h>
 
+#include <dcpp/events/LogManager.h>
 #include <dcpp/hub/ClientManager.h>
 #include <dcpp/connection/ConnectionManager.h>
 #include <dcpp/transfer/download/Download.h>
@@ -1195,14 +1200,53 @@ void TransferView::on(ConnectionManagerListener::Removed, ConnectionQueueItem* a
 	removedConn(new UpdateInfo(aCqi->getUser(), aCqi->getType(), aCqi->getToken()));
 }
 
+namespace {
+
+// What the transfer list reports as failed is also written to the System Log, as a warning (the transfer is retried
+// or can be). A queue of sources that are offline fails over and over with the same text, so the same line is
+// written once per quarter of an hour at most.
+void logFailure(LogMessage::Severity severity, const string& text) {
+	static std::mutex mutex;
+	static std::map<string, time_t> recent;
+	const time_t window = 15 * 60;
+	const time_t now = time(nullptr);
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		const auto found = recent.find(text);
+		if(found != recent.end() && now - found->second < window) {
+			return;
+		}
+		if(recent.size() >= 500) {
+			for(auto i = recent.begin(); i != recent.end();) {
+				i = (now - i->second >= window) ? recent.erase(i) : std::next(i);
+			}
+			if(recent.size() >= 500) {
+				recent.clear();
+			}
+		}
+		recent[text] = now;
+	}
+	LogManager::getInstance()->message(text, severity, _("Transfers"));
+}
+
+string downloadFailure(Download* d, const string& reason) {
+	return str(F_("Download of %1% from %2% failed: %3%") % d->getTargetFileName() %
+		ClientManager::getInstance()->getNick(d->getHintedUser()) % reason);
+}
+
+} // namespace
+
 void TransferView::on(ConnectionManagerListener::Failed, ConnectionQueueItem* aCqi, const string& aReason) noexcept {
 	if(aCqi->getType() == CONNECTION_TYPE_PRIVATE)
 		return;
 	auto ui = new UpdateInfo(aCqi->getUser(), aCqi->getType(), aCqi->getToken());
-	ui->setStatus(STATUS_WAITING);
-	ui->setStatusString(aCqi->getUser().user->isSet(User::OLD_CLIENT) ?
+	auto reason = aCqi->getUser().user->isSet(User::OLD_CLIENT) ?
 		T_("Remote client does not fully support TTH - cannot download") :
-		Text::toT(aReason));
+		Text::toT(aReason);
+	logFailure(LogMessage::SEV_WARNING, str(F_("Connection to %1% failed: %2%") %
+		ClientManager::getInstance()->getNick(aCqi->getUser()) % Text::fromT(reason)));
+	ui->setStatus(STATUS_WAITING);
+	ui->setStatusString(move(reason));
 
 	updatedConn(ui);
 }
@@ -1267,6 +1311,7 @@ void TransferView::on(DownloadManagerListener::Complete, Download* d) noexcept {
 }
 
 void TransferView::on(DownloadManagerListener::Failed, Download* d, const string& aReason) noexcept {
+	logFailure(LogMessage::SEV_WARNING, downloadFailure(d, aReason));
 	onFailed(d, aReason);
 }
 
@@ -1332,6 +1377,7 @@ void TransferView::on(UploadManagerListener::Tick, const UploadList& ul) noexcep
 }
 
 void TransferView::on(QueueManagerListener::CRCFailed, Download* d, const string& aReason) noexcept {
+	// QueueManager has already logged this one, in the Queue area
 	onFailed(d, aReason);
 }
 
@@ -1356,10 +1402,13 @@ void TransferView::on(HttpManagerListener::Updated, HttpConnection* c, const uin
 	updatedConn(ui);
 }
 
-void TransferView::on(HttpManagerListener::Failed, HttpConnection* c, const string& str) noexcept {
+void TransferView::on(HttpManagerListener::Failed, HttpConnection* c, const string& aError) noexcept {
+	// Without the query or fragment, which can carry a key or a login
+	const auto url = c->getUrl().substr(0, c->getUrl().find_first_of("?#"));
+	logFailure(LogMessage::SEV_WARNING, str(F_("Download of %1% failed: %2%") % url % aError));
 	auto ui = makeHttpUI(c);
 	ui->setStatus(STATUS_WAITING);
-	ui->setStatusString(Text::toT(str));
+	ui->setStatusString(Text::toT(aError));
 	ui->setTransferred(c->getDone(), c->getDone(), c->getSize());
 
 	updatedConn(ui);
