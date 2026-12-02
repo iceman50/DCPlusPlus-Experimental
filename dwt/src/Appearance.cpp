@@ -954,7 +954,30 @@ bool Appearance::handleMessage(Widget* widget, const MSG& msg, LRESULT& retVal, 
 		(::GetWindowLongPtr(widget->handle(), GWL_STYLE) & WS_CHILD) &&
 		(::GetWindowLongPtr(widget->handle(), GWL_EXSTYLE) & WS_EX_CLIENTEDGE))
 	{
-		retVal = widget->getDispatcher().chain(msg);
+		/* Windows would draw the sunken edge first, in its own colors, and the palette's edge would be
+		 * painted over it a moment later: for that moment the wrong edge is on screen, and a control that
+		 * is hovered or focused repaints its edge about ten times (Windows animates the change), so the
+		 * edge could flash light. Ask Windows to paint only inside the edge (the scroll bars); the edge
+		 * is then drawn once, in the palette's colors. */
+		MSG inside = msg;
+		HRGN clip = nullptr;
+		RECT bounds = { 0 };
+		::GetWindowRect(msg.hwnd, &bounds);
+		const auto edgeX = widget->getSystemMetric(SM_CXEDGE), edgeY = widget->getSystemMetric(SM_CYEDGE);
+		if(bounds.right - bounds.left > 2 * edgeX && bounds.bottom - bounds.top > 2 * edgeY) {
+			clip = ::CreateRectRgn(bounds.left + edgeX, bounds.top + edgeY, bounds.right - edgeX, bounds.bottom - edgeY);
+			// A region of its own (not 1, "the whole window") limits what Windows asked to have painted.
+			if(clip && msg.wParam > 1) {
+				::CombineRgn(clip, clip, reinterpret_cast<HRGN>(msg.wParam), RGN_AND);
+			}
+			if(clip) {
+				inside.wParam = reinterpret_cast<WPARAM>(clip);
+			}
+		}
+		retVal = widget->getDispatcher().chain(inside);
+		if(clip) {
+			::DeleteObject(clip);
+		}
 		paintClientEdge(widget);
 		redrawScrollDecorations(msg.hwnd);
 		return true;
