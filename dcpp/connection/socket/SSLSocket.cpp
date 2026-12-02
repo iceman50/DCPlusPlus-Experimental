@@ -342,6 +342,38 @@ bool SSLSocket::isTrusted() const noexcept {
 	return true;
 }
 
+bool SSLSocket::getExpiredCertificate(time_t& notAfter) const noexcept {
+	// An expired certificate only gets this far when its keyprint was pinned (CryptoManager::verify_callback), or
+	// untrusted peers are allowed; either way the verification result keeps the error.
+	if(!ssl || SSL_get_verify_result(ssl) != X509_V_ERR_CERT_HAS_EXPIRED) {
+		return false;
+	}
+
+	X509* cert = SSL_get_peer_certificate(ssl);
+	if(!cert) {
+		return false;
+	}
+
+	tm expiry {};
+	const auto* end = X509_get0_notAfter(cert);
+	const bool parsed = end && ASN1_TIME_to_tm(end, &expiry) == 1;
+	X509_free(cert);
+	if(!parsed) {
+		return false;
+	}
+
+#ifdef _WIN32
+	const auto time = _mkgmtime(&expiry);
+#else
+	const auto time = timegm(&expiry);
+#endif
+	if(time == static_cast<time_t>(-1)) {
+		return false;
+	}
+	notAfter = time;
+	return true;
+}
+
 std::string SSLSocket::getCipherName() const noexcept {
 	if(!ssl)
 		return Util::emptyString;

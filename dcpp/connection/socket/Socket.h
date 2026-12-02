@@ -206,6 +206,8 @@ public:
 	/** Full TLS 1.2+ handshake with AEAD and forward secrecy; private offers also require an exact approved peer pin. */
 	virtual bool isPrivateTransferSecure() const noexcept { return false; }
 	virtual bool isTrusted() const noexcept { return false; }
+	/** True when the peer's certificate has expired but was accepted (its keyprint was pinned); `notAfter` is when it expired. */
+	virtual bool getExpiredCertificate(time_t& notAfter) const noexcept { return false; }
 	virtual string getCipherName() const noexcept { return Util::emptyString; }
 	virtual ByteVector getKeyprint() const noexcept { return ByteVector(); }
 	virtual bool verifyKeyprint(const string& expKeyp, bool allowUntrusted) noexcept { return true; };

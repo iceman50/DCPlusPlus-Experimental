@@ -43,6 +43,7 @@ CriticalSection* CryptoManager::cs = NULL;
 int CryptoManager::idxVerifyData = 0;
 char CryptoManager::idxVerifyDataName[] = APPNAME ".VerifyData";
 CryptoManager::SSLVerifyData CryptoManager::trustedKeyprint = { false, "trusted_keyp" };
+CryptoManager::SSLVerifyData CryptoManager::trustedExpiredKeyprint = { false, "trusted_keyp_expired" };
 
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <intrin.h>
@@ -550,6 +551,11 @@ int CryptoManager::verify_callback(int preverify_ok, X509_STORE_CTX *ctx) {
 			return 0;
 
 		if(keyp.compare(0, 12, "trusted_keyp") == 0) {
+			// The pinned certificate itself has expired (see below): the chain is checked again after the pin matched,
+			// and this error comes back; keep it on the connection but let the handshake carry on.
+			if(verifyData == &CryptoManager::trustedExpiredKeyprint && err == X509_V_ERR_CERT_HAS_EXPIRED && X509_STORE_CTX_get_error_depth(ctx) == 0)
+				return 1;
+
 			// Possible follow up errors, after verification of a partial chain
 			if(err == X509_V_ERR_CERT_UNTRUSTED || err == X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE) {
 				X509_STORE_CTX_set_error(ctx, X509_V_OK);
@@ -567,6 +573,11 @@ int CryptoManager::verify_callback(int preverify_ok, X509_STORE_CTX *ctx) {
 		if(keyp.compare(expected_keyp) == 0) {
 			// KeyPrint validated, we can get rid of it (to avoid unnecessary passes)
 			SSL_set_ex_data(ssl, CryptoManager::idxVerifyData, NULL);
+
+			// The depth of the certificate the pin matched (0 is the hub's own certificate); below, the depth of the error
+			// left after the chain is checked again, which is not necessarily the same
+			int errDepth = X509_STORE_CTX_get_error_depth(ctx);
+			const bool pinnedIsPeer = errDepth == 0;
 
 			if(err != X509_V_OK) {
 				X509_STORE* store = X509_STORE_CTX_get0_store(ctx);
@@ -588,6 +599,7 @@ int CryptoManager::verify_callback(int preverify_ok, X509_STORE_CTX *ctx) {
 						int verify_result = X509_verify_cert(vrfy_ctx);
 						if(verify_result >= 0) {
 							err = X509_STORE_CTX_get_error(vrfy_ctx);
+							errDepth = X509_STORE_CTX_get_error_depth(vrfy_ctx);
 
 							// Watch out for weird library errors that might not set the context error code
 							if(err == X509_V_OK && verify_result == 0)
@@ -610,6 +622,19 @@ int CryptoManager::verify_callback(int preverify_ok, X509_STORE_CTX *ctx) {
 
 			if(err == X509_V_OK)
 				return 1;
+
+			// The hub's own certificate has expired, and it is the one the pin names. The pin says which certificate the
+			// user has decided to trust, so its validity period adds nothing to that (a hub's self-signed certificate is
+			// pinned for exactly that reason), and refusing it would lock out a hub whose owner has yet to renew it: let it
+			// through whatever "allow untrusted" says. The error stays on the connection, so that it is not shown as
+			// trusted and the hub can say why (SSLSocket::getExpiredCertificate). Errors that follow from an incomplete
+			// chain are ignored, as for any other pinned certificate. A pin on a certificate further up the chain, or an
+			// expired certificate elsewhere in the chain, is not covered: those pins don't name the expired certificate.
+			if(err == X509_V_ERR_CERT_HAS_EXPIRED && pinnedIsPeer && errDepth == 0) {
+				X509_STORE_CTX_set_error(ctx, err);
+				SSL_set_ex_data(ssl, CryptoManager::idxVerifyData, &CryptoManager::trustedExpiredKeyprint);
+				return 1;
+			}
 
 			// We are still here, something went wrong, complain below...
 			preverify_ok = 0;

@@ -96,6 +96,7 @@ public:
 
 	void setPrivateTransfer() noexcept { privateTransfer.store(true); }
 	bool isTrusted() const { return sock->isTrusted(); }
+	bool getExpiredCertificate(time_t& notAfter) const { return sock->getExpiredCertificate(notAfter); }
 	string getCipherName() const { return sock->getCipherName(); }
 	ByteVector getKeyprint() const { return sock->getKeyprint(); }
 	bool verifyKeyprint(const string& expKeyp, bool allowUntrusted) noexcept { return sock->verifyKeyprint(expKeyp, allowUntrusted); };

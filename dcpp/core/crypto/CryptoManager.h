@@ -97,6 +97,7 @@ private:
 	static CriticalSection* cs;
 	static char idxVerifyDataName[];
 	static SSLVerifyData trustedKeyprint;
+	static SSLVerifyData trustedExpiredKeyprint;
 
 	ByteVector keyprint;
 	const string lock;

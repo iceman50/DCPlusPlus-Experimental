@@ -67,6 +67,7 @@ public:
 
 	bool isPrivateTransferSecure() const noexcept override;
 	virtual bool isTrusted() const noexcept;
+	bool getExpiredCertificate(time_t& notAfter) const noexcept override;
 	virtual string getCipherName() const noexcept;
 	virtual ByteVector getKeyprint() const noexcept;
 	virtual bool verifyKeyprint(const string& expKeyp, bool allowUntrusted) noexcept;

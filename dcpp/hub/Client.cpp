@@ -24,6 +24,8 @@
 #include <dcpp/connectivity/ConnectivityManager.h>
 #include <dcpp/favorites/FavoriteManager.h>
 #include <dcpp/core/timer/TimerManager.h>
+#include <dcpp/core/header/format.h>
+#include <dcpp/events/LogManager.h>
 #include <dcpp/user/UserMatchManager.h>
 #include <dcpp/plugins/PluginManager.h>
 
@@ -324,6 +326,16 @@ void Client::on(Connected) noexcept {
 
 	fire(ClientListener::Connected(), this);
 	state = STATE_PROTOCOL;
+
+	// A hub whose certificate has expired but whose keyprint is the one saved for it is let through (the keyprint says
+	// it is the certificate that was trusted); the user should know, and the hub's owner should hear of it.
+	time_t expired = 0;
+	if(secure && keyprint.compare(0, 7, "SHA256/") == 0 && sock->getExpiredCertificate(expired)) {
+		const auto message = str(F_("This hub's certificate expired on %1%. Its keyprint matches the one saved for this hub, "
+			"so the connection was allowed; please tell the hub's owner to renew the certificate.") % Util::formatTime("%Y-%m-%d", expired));
+		LogManager::getInstance()->message(hubUrl + ": " + message, LogMessage::SEV_WARNING, _("Certificates"));
+		fire(ClientListener::StatusMessage(), this, message, ClientListener::FLAG_NORMAL);
+	}
 }
 
 void Client::on(Failed, const string& aLine) noexcept {
