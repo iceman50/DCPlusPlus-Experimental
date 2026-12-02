@@ -13,6 +13,7 @@
 #include <win32/util/IconManager.h>
 #include <dcpp/core/crypto/PasswordHash.h>
 #include <dcpp/user/UserMatchManager.h>
+#include <dcpp/util/StatsTemplate.h>
 #include <win32/resource.h>
 #define private public
 #define protected public
@@ -41,12 +42,15 @@
 #include <dwt/widgets/ComboBox.h>
 #include <dwt/widgets/Grid.h>
 #include <dwt/widgets/GroupBox.h>
+#include <dwt/widgets/Label.h>
+#include <dwt/widgets/RichTextBox.h>
 #include <dwt/widgets/ScrolledContainer.h>
 #include <dwt/widgets/TabView.h>
 #include <dwt/widgets/TextBox.h>
 #include <dwt/widgets/Table.h>
 #include <dwt/widgets/Tree.h>
 #include <dwt/widgets/Window.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -327,7 +331,7 @@ void loadsQuickly(dwt::Window* window, dwt::Application& app) {
 void layout(dwt::Window* window, dwt::Application& app) {
 	auto frame = open(window, app, 1800, 1400);
 	check(frame->pages.size() == ExperimentalFrame::PAGE_LAST && frame->tabs->size() == ExperimentalFrame::PAGE_LAST,
-		"The Experimental window does not have its eight tabs");
+		"The Experimental window does not have its nine tabs");
 
 	// Every group is placed (a Grid leaves children past its last row unplaced) and scrolls with
 	// its tab, and in a wide window each tab's groups share the width in two columns.
@@ -350,7 +354,7 @@ void layout(dwt::Window* window, dwt::Application& app) {
 		placed[tabOf(child)].push_back(rect);
 		++groups;
 	}
-	check(groups == 25, "The Experimental groups were not all found");
+	check(groups == 27, "The Experimental groups were not all found");
 	for(const auto& tab: placed) {
 		bool sideBySide = false;
 		for(const auto& a: tab.second) {
@@ -750,6 +754,171 @@ void movedOptionsApplyAtOnce(dwt::Window* window, dwt::Application& app) {
 	settings->unset(SettingsManager::GEOIP_DOWNLOAD_URL);
 }
 
+std::wstring fullText(HWND window) {
+	std::wstring result(static_cast<size_t>(GetWindowTextLengthW(window)) + 1, L'\0');
+	result.resize(static_cast<size_t>(GetWindowTextW(window, result.data(), static_cast<int>(result.size()))));
+	return result;
+}
+
+/** The controls of one type on a tab, in the order they were created. */
+template<typename T>
+std::vector<HWND> controlsOf(HWND tab) {
+	std::vector<HWND> result;
+	for(auto child: children(tab)) {
+		if(dwt::hwnd_cast<T*>(child)) result.push_back(child);
+	}
+	return result;
+}
+
+/** The first label on a tab that starts with `prefix`, or an empty string. */
+std::wstring labelStarting(HWND tab, const std::wstring& prefix) {
+	for(auto child: controlsOf<dwt::Label>(tab)) {
+		const auto caption = text(child);
+		if(caption.compare(0, prefix.size(), prefix) == 0) return caption;
+	}
+	return std::wstring();
+}
+
+/** The Chat reports tab: an edit is saved to the layout file after a pause, only that layout is written, the preview
+ * follows what is typed, the other report and format load their own layouts, and a file that cannot be used locks
+ * editing instead of being overwritten. */
+void chatReportsEditor(dwt::Window* window, dwt::Application& app, const string& directory) {
+	const auto path = directory + "StatsTemplates.txt";
+	File::deleteFile(path);
+	File::deleteFile(path + ".bak");
+	auto settings = SettingsManager::getInstance();
+	settings->set(SettingsManager::ENABLE_RICH_TEXT, true);
+
+	auto frame = open(window, app, 1800, 1000);
+	auto tab = frame->pages[ExperimentalFrame::PAGE_REPORTS];
+	frame->tabs->setActive(tab);
+	idle(app);
+
+	std::vector<HWND> multiline;
+	for(auto edit: controlsOf<dwt::TextBox>(tab->handle())) {
+		if(GetWindowLongPtr(edit, GWL_STYLE) & ES_MULTILINE) multiline.push_back(edit);
+	}
+	check(multiline.size() == 1, "The Chat reports tab does not have exactly one layout editor");
+	const auto editor = multiline.front();
+	const auto combos = controlsOf<dwt::ComboBox>(tab->handle());
+	check(combos.size() == 3, "The Chat reports tab does not have its report, format and insert lists");
+	auto reportBox = dwt::hwnd_cast<dwt::ComboBox*>(combos[0]);
+	auto formatBox = dwt::hwnd_cast<dwt::ComboBox*>(combos[1]);
+	auto insertBox = dwt::hwnd_cast<dwt::ComboBox*>(combos[2]);
+	const auto preview = controlsOf<dwt::RichTextBox>(tab->handle());
+	check(preview.size() == 1, "The Chat reports tab does not have its preview");
+	const auto reset = findCaption(tab->handle(), L"&Reset this layout");
+	check(reset != nullptr, "The Chat reports tab does not have its reset button");
+
+	// The stored layout (the built-in one, as there is no file yet) is shown once the tab is on screen, with a preview.
+	check(waitFor(app, [&] { return GetWindowTextLengthW(editor) > 0; }), "The Chat reports tab did not show a layout");
+	check(fullText(editor).find(L"%[app] %[version] Client Information ]_") != std::wstring::npos &&
+		fullText(editor).find(L"\\t") != std::wstring::npos, "The editor did not show the built-in /stats layout as written");
+	check(fullText(preview[0]).find(L"Client Information ]_") != std::wstring::npos && fullText(preview[0]).find(L"%[") == std::wstring::npos,
+		"The preview does not show the report made from this computer's values");
+	check(File::getSize(path) < 0, "Showing a layout created the file");
+	// The report keeps its lines and tabs in the preview, as chat shows them (not run together on one line).
+	{
+		const auto shown = fullText(preview[0]);
+		check(std::count(shown.begin(), shown.end(), L'\r') >= 25 && shown.find(L"\tCLI\t") != std::wstring::npos &&
+			shown.find(L"| Uptime\r") != std::wstring::npos, "The preview ran the lines of the report together");
+	}
+
+	// Typing in the box: a multi-line box does not report WM_SETTEXT itself, so this goes through dwt, which does.
+	auto edit = [&](const wchar_t* value) {
+		dwt::hwnd_cast<dwt::TextBox*>(editor)->setText(value);
+		idle(app);
+	};
+
+	// An edit shows in the preview at once, names that do not exist are pointed out, and the file waits for the pause.
+	edit(L"Mine: %[version] %[typo]");
+	check(fullText(preview[0]).compare(0, 6, L"Mine: ") == 0 && fullText(preview[0]).find(L"%[typo]") != std::wstring::npos,
+		"The preview did not follow the edit");
+	check(!labelStarting(tab->handle(), L"Not a known value").empty(), "A value that does not exist was not pointed out");
+	check(File::getSize(path) < 0, "An edit was saved before typing paused");
+	check(waitFor(app, [&] { return File::getSize(path) > 0; }, LiveSettings::typingPause * 4), "An edit was not saved after typing paused");
+	string warning;
+	auto file = StatsTemplate::loadFile(path, warning);
+	check(StatsTemplate::sectionText(file, "stats") == "Mine: %[version] %[typo]", "The edit was not stored as that layout");
+	check(file.find("[netstat]") != string::npos && file.find("[libs-rich]") != string::npos,
+		"Saving a layout did not leave the other layouts in the file");
+	check(!labelStarting(tab->handle(), L"Saved to StatsTemplates.txt").empty(), "A save was not reported");
+
+	// Braces and backslashes, in a layout or in a value such as the path C:\, are shown as they are.
+	edit(L"{braces} \x01%[drive.path]\r\nsecond line");
+	{
+		const auto shown = fullText(preview[0]);
+		check(shown.compare(0, 9, L"{braces} ") == 0 && shown.find(L":\\") != std::wstring::npos && shown.find(L"second line") != std::wstring::npos &&
+			shown.find(L'\r') != std::wstring::npos && shown.find(L'\x01') == std::wstring::npos,
+			"The preview changed a layout with braces and backslashes, or kept a control character");
+	}
+
+	// Another report loads its own layout; an edit that has not been saved yet is saved first.
+	type(editor, L"Flush: %[app]");
+	choose(reportBox, 1);
+	check(fullText(editor).find(L"Network Statistics") != std::wstring::npos, "Another report did not load its layout");
+	file = StatsTemplate::loadFile(path, warning);
+	check(StatsTemplate::sectionText(file, "stats") == "Flush: %[app]", "Changing the report lost an edit that was waiting to be saved");
+	choose(reportBox, 0);
+	check(fullText(editor) == L"Flush: %[app]", "Coming back to a report did not show its saved layout");
+
+	// The RTF0 format has its own layouts, and the preview says whether /stats rtf would send one.
+	choose(formatBox, 1);
+	check(fullText(editor).compare(0, 4, L"### ") == 0, "The RTF0 format did not load the Markdown layout");
+	check(!labelStarting(tab->handle(), L"Ready to send with /stats rtf").empty(), "A valid Markdown layout was not reported as ready");
+	edit(L"words without any formatting");
+	check(!labelStarting(tab->handle(), L"There is no Markdown formatting").empty(), "A layout without formatting was not reported");
+	edit(L"");
+	check(!labelStarting(tab->handle(), L"This layout produces nothing").empty(), "An empty layout was not reported");
+
+	// A value is inserted at the cursor, and the list returns to its prompt.
+	edit(L"**CPU:** ");
+	SendMessage(editor, EM_SETSEL, 9, 9);
+	size_t cpu = 0;
+	for(size_t i = 0; i < StatsTemplate::tokens().size(); ++i) {
+		if(string(StatsTemplate::tokens()[i].name) == "cpu") cpu = i + 1;
+	}
+	check(cpu > 0, "The list of values has no cpu");
+	choose(insertBox, static_cast<int>(cpu));
+	check(fullText(editor) == L"**CPU:** %[cpu]", "A value was not inserted at the cursor");
+	check(insertBox->getSelected() == 0, "The list of values did not return to its prompt");
+	check(fullText(preview[0]).find(L"%[cpu]") == std::wstring::npos, "The inserted value was not replaced in the preview");
+
+	// Reset this layout puts back the built-in text, in the file too.
+	click(reset);
+	check(fullText(editor).compare(0, 4, L"### ") == 0 && fullText(editor).find(L"- Client Information") != std::wstring::npos,
+		"Resetting a layout did not show the built-in text");
+	file = StatsTemplate::loadFile(path, warning);
+	check(StatsTemplate::sectionText(file, "stats-rich") == StatsTemplate::defaultTemplate("stats-rich") &&
+		StatsTemplate::sectionText(file, "stats") == "Flush: %[app]", "Resetting a layout changed more than that layout");
+
+	// A file that cannot be used locks editing and is left alone; fixing it unlocks it.
+	const string broken = "[stats]\n\xff\xfe broken\n";
+	{
+		File out(path, File::WRITE, File::CREATE | File::TRUNCATE);
+		out.write(broken);
+	}
+	ExperimentalFrame::settingsChanged();
+	check(waitFor(app, [&] { return (GetWindowLongPtr(editor, GWL_STYLE) & ES_READONLY) != 0; }), "A file that cannot be used did not lock the editor");
+	check(!labelStarting(tab->handle(), L"StatsTemplates.txt can't be used").empty(), "A file that cannot be used was not explained");
+	check(File(path, File::READ, File::OPEN).read() == broken, "A file that cannot be used was changed");
+	{
+		File out(path, File::WRITE, File::CREATE | File::TRUNCATE);
+		out.write(string("[stats-rich]\n**fixed** %[os]\n"));
+	}
+	ExperimentalFrame::settingsChanged();
+	check(waitFor(app, [&] { return (GetWindowLongPtr(editor, GWL_STYLE) & ES_READONLY) == 0; }), "A fixed file did not unlock the editor");
+	check(fullText(editor) == L"**fixed** %[os]", "The editor did not show the layout from the fixed file");
+
+	// An edit that is still waiting when the window closes is saved.
+	edit(L"**late** %[app]");
+	close(frame, app);
+	file = StatsTemplate::loadFile(path, warning);
+	check(StatsTemplate::sectionText(file, "stats-rich") == "**late** %[app]", "Closing the window lost an edit that was waiting to be saved");
+	File::deleteFile(path);
+	File::deleteFile(path + ".bak");
+}
+
 void settingsOpensTheWindow(dwt::Window* window) {
 	auto settings = SettingsManager::getInstance();
 	// Open Settings on its Experimental page, the only page then created.
@@ -813,6 +982,7 @@ int dwtMain(dwt::Application& app) {
 		numberOutOfRangeWaits(window, app);
 		changesApplyAtOnce(window, app, directory);
 		movedOptionsApplyAtOnce(window, app);
+		chatReportsEditor(window, app, directory);
 		settingsOpensTheWindow(window);
 		DestroyWindow(window->handle());
 
@@ -829,7 +999,7 @@ int dwtMain(dwt::Application& app) {
 		LogManager::deleteInstance();
 		SettingsManager::deleteInstance();
 		ResourceManager::deleteInstance();
-		std::puts("PASS: the Experimental window lays out its eight tabs in two columns (one when narrow) that scroll, "
+		std::puts("PASS: the Experimental window lays out its nine tabs in two columns (one when narrow) that scroll, "
 			"applies changes at once without half-typed numbers, saves them, and Settings opens it.");
 		return 0;
 	} catch(const std::exception& e) {

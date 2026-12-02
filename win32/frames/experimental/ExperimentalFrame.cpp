@@ -37,6 +37,7 @@
 #include <win32/frames/experimental/EmoticonsTab.h>
 #include <win32/frames/experimental/ExperimentalTabs.h>
 #include <win32/frames/experimental/IconsTab.h>
+#include <win32/frames/experimental/StatsTab.h>
 #include <win32/frames/experimental/ThemesTab.h>
 #include <win32/frames/hub/HubFrame.h>
 #include <win32/frames/private_chat/PrivateFrame.h>
@@ -98,6 +99,7 @@ ExperimentalFrame::ExperimentalFrame(TabViewPtr parent) :
 		pages.push_back(new IconsTab(tabs, live));
 		pages.push_back(new EmoticonsTab(tabs, live));
 		pages.push_back(new ChatSharingTab(tabs, live));
+		pages.push_back(new StatsTab(tabs, live));
 		pages.push_back(new TransfersTab(tabs, live));
 		pages.push_back(new PrivateSendTab(tabs, live));
 		pages.push_back(new ProtocolLimitsTab(tabs, live));
@@ -200,6 +202,11 @@ bool ExperimentalFrame::preClosing() {
 void ExperimentalFrame::postClosing() {
 	// A field still waiting for its typing pause applies now, and nothing waits to be saved.
 	live.commitAll();
+	for(auto page: pages) {
+		if(page->isBuilt()) {
+			page->commit();
+		}
+	}
 	setTimer(std::function<bool ()>(), 0, TIMER_SAVE);
 	save();
 }

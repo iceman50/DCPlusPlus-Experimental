@@ -51,6 +51,10 @@ public:
 	 * statuses. Only called once the tab is built. */
 	virtual void refresh() { }
 
+	/** Apply an edit that is still waiting for its typing pause, as the window closes. Only called once the
+	 * tab is built. */
+	virtual void commit() { }
+
 	/** Create the tab's controls if they don't exist yet. A tab creates them when it is first shown,
 	 * so the window opens with only the tab in front built. */
 	void ensureBuilt();

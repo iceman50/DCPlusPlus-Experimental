@@ -1074,13 +1074,23 @@ void PrivateFrame::enterImpl(const tstring& s) {
 		tstring message;
 		tstring status;
 		bool thirdPerson = false;
+		bool richText = false;
 
 		if(PluginManager::getInstance()->onChatCommandPM(replyTo.getUser(), Text::fromT(s))) {
 			// Plugins, chat commands
 
-		} else if(ChatCommands::checkCommand(cmd, param, message, status, thirdPerson)) {
+		} else if(ChatCommands::checkCommand(cmd, param, message, status, thirdPerson, richText)) {
 			if(!message.empty()) {
-				if(!sendMessage(message, thirdPerson, false, true)) {
+				if(richText) {
+					// A report written in Markdown (/stats rtf): same route checks as /rtf, and never queued.
+					if(!(online || ccReady())) {
+						this->message->showPopup(T_("User offline"), T_("The message cannot be delivered because the user is offline."), TTI_ERROR);
+						resetText = false;
+					} else if(!sendMessage(message, false, true)) {
+						addStatus(T_("RTF0 is unsupported or invalid, or the message is too large. The message was not sent; use the command without rtf for plain text."));
+						resetText = false;
+					}
+				} else if(!sendMessage(message, thirdPerson, false, true)) {
 					addStatus(T_("The message could not be sent because the active route changed."));
 					resetText = false;
 				}

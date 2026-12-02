@@ -45,8 +45,8 @@ ExperimentalLinkPage::ExperimentalLinkPage(dwt::Widget* parent) :
 
 	cur->addChild(Label::Seed(T_("Themes, icon and emoticon packages and the options DC++ Experimental adds\r\n"
 		"have a window of their own: View > Experimental. Its tabs are Themes, Icons,\r\n"
-		"Emoticons, Chat and sharing, Transfers and hashing, Private Send, Protocol limits\r\n"
-		"and Other, which has the password lock and the country database.")));
+		"Emoticons, Chat and sharing, Chat reports, Transfers and hashing, Private Send,\r\n"
+		"Protocol limits and Other, which has the password lock and the country database.")));
 	cur->addChild(Label::Seed(T_("Changes made there apply at once and are saved automatically.")));
 
 	auto row = cur->addChild(Grid::Seed(1, 1));

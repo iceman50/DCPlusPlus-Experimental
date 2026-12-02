@@ -76,8 +76,24 @@ they don't connect in 10 minutes, the granted slot is removed.</dd>
 </dl>
 <h2>Both</h2>
 <dl style="margin-left: 40px;">
-  <dt><untranslated>/stats [preview]</untranslated></dt>
-  <dd>Sends decorated client and computer statistics to the current chat: client version, Windows version, CPU name, physical cores and logical threads, system RAM usage and total RAM, client memory, graphics adapters, local drive sizes and free space, uptime and session traffic. Use <untranslated>/stats preview</untranslated> to display the report locally without sending it.</dd>
+  <dt><untranslated>/stats [rtf] [preview]</untranslated>, <untranslated>/sysinfo</untranslated>, <untranslated>/si</untranslated></dt>
+  <dd>Sends client, system and library information to the current chat in the BDC++ layout: how long the client and Windows have been running, the client's version, compiler and build date, Windows version, processor, memory, drive space, graphics adapter, screen size and library versions. Add <untranslated>rtf</untranslated> to send the same information as RTF0 Markdown tables where the hub or private chat supports it; if it does not, nothing is sent. Add <untranslated>preview</untranslated> to display the report locally without sending it.</dd>
+  <dt><untranslated>/stats edit</untranslated>, <untranslated>/stats reset</untranslated></dt>
+  <dd>The layout of every report is a text file, <untranslated>StatsTemplates.txt</untranslated>, in the settings folder. <untranslated>/stats edit</untranslated> creates it if needed and opens it in your text editor; the next report uses what you saved. The same layouts can be edited, with a preview, on the <em>Chat reports</em> tab of <em>View &gt; Experimental</em>. Each report has a section for plain chat (such as <untranslated>[stats]</untranslated>) and one for RTF0 written in Markdown (<untranslated>[stats-rich]</untranslated>); a section you remove falls back to the built-in layout. In a section, <untranslated>%[name]</untranslated> is replaced by a value, a line with a repeating value such as <untranslated>%[drive.path]</untranslated> is written once for each drive (or graphics adapter), <untranslated>	</untranslated> is a tab, and lines starting with <untranslated>;</untranslated> are comments. The file lists every name. <untranslated>/stats reset</untranslated> restores the built-in layouts and keeps your file as <untranslated>StatsTemplates.txt.bak</untranslated>.</dd>
+  <dt><untranslated>/netstat</untranslated>, <untranslated>/ns</untranslated></dt>
+  <dd>Sends upload and download statistics: data transferred this session and in total, running transfers, current speeds and the upload/download ratio. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
+  <dt><untranslated>/diskinfo</untranslated>, <untranslated>/di</untranslated></dt>
+  <dd>Sends every local drive, including removable drives such as USB flash drives (marked as removable), with its free and total space, and the totals. Network drives and optical drives are not listed. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
+  <dt><untranslated>/diskfree</untranslated>, <untranslated>/df</untranslated></dt>
+  <dd>Sends the free and total space of the fixed drives on one line. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
+  <dt><untranslated>/uptime</untranslated>, <untranslated>/ut</untranslated></dt>
+  <dd>Sends how long the client and Windows have been running. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
+  <dt><untranslated>/osinfo</untranslated>, <untranslated>/os</untranslated></dt>
+  <dd>Sends the Windows version, processor, memory, drive space, graphics adapter and screen size. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
+  <dt><untranslated>/cinfo</untranslated>, <untranslated>/ci</untranslated></dt>
+  <dd>Sends the client's name, version, compiler and build date. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
+  <dt><untranslated>/libs</untranslated></dt>
+  <dd>Sends the versions of the libraries the client uses. Accepts <untranslated>rtf</untranslated> and <untranslated>preview</untranslated>.</dd>
   <dt><untranslated>/refresh</untranslated></dt>
   <dd>Manually refreshes DC++'s share list by going through the shared
 directories and adding new folders and files. DC++ automatically

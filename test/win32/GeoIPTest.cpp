@@ -24,6 +24,8 @@
 #undef private
 #include <dcpp/plugins/PluginManager.h>
 #include <win32/ChatCommands.h>
+#include <win32/util/SystemStats.h>
+#include <dcpp/message/RichText.h>
 #include <win32/frames/private_chat/MessageOutboxDlg.h>
 #include <dcpp/private_chat/PrivateChatManager.h>
 #include <dcpp/private_chat/MessageOutboxManager.h>
@@ -478,14 +480,118 @@ int dwtMain(dwt::Application& app) {
 			bool thirdPerson = false;
 			check(ChatCommands::checkCommand(command, param, message, status, thirdPerson), "Stats command was not handled");
 			if(tstring(input) == L"/stats") {
-				check(status.empty() && message.find(L" cores / ") != tstring::npos && message.find(L" threads") != tstring::npos,
-					"Stats does not distinguish physical cores and threads");
-				check(message.find(L"[RAM]") != tstring::npos && message.find(L"[GPU]") != tstring::npos &&
-					message.find(L"[MEM]") != tstring::npos, "Stats omits memory or GPU information");
+				// The BDC++ layout: a header on a line of its own, then tab-separated labels and values.
+				check(status.empty() && message.find(L"\n_[ ") == 0 && message.find(L" Client Information ]_\n |\n | Uptime\n |\tCLI\t") != tstring::npos,
+					"Stats is not laid out like the BDC++ report");
+				for(const auto* label : { L" |\tOS\t", L" |\tCPU\t", L" |\tCLK\t", L" |\tTHD\t", L" |\tRAM\t", L" |\tSTR\t", L" |\tRES\t",
+					L" | Libs\n |\tZLib version: ", L" |\tOpenSSL version: ", L" |\tSQLite version: " })
+					check(message.find(label) != tstring::npos, "Stats omits a line of the BDC++ report");
 				File(directory + "system-stats.txt", File::WRITE, File::CREATE | File::TRUNCATE).write(Text::fromT(message));
 			} else {
 				check(message.empty() && !status.empty(), "Stats preview/invalid arguments sent a chat message");
 			}
+		}
+		// Windows edition IDs are shown by the names people know; a long-term servicing edition says so, with its year
+		// where the build tells it, and an ID that is not known stays as it is.
+		check(SystemStats::windowsEditionName("IoTEnterpriseS", 26300) == "IoT Enterprise LTSC", "IoTEnterpriseS was not named IoT Enterprise LTSC");
+		check(SystemStats::windowsEditionName("IoTEnterpriseS", 26100) == "IoT Enterprise LTSC 2024", "The 2024 LTSC release was not named");
+		check(SystemStats::windowsEditionName("EnterpriseS", 19044) == "Enterprise LTSC 2021" &&
+			SystemStats::windowsEditionName("EnterpriseS", 17763) == "Enterprise LTSC 2019" &&
+			SystemStats::windowsEditionName("EnterpriseS", 14393) == "Enterprise LTSB 2016" &&
+			SystemStats::windowsEditionName("EnterpriseSN", 19044) == "Enterprise N LTSC 2021", "A long-term servicing release was not named");
+		check(SystemStats::windowsEditionName("Professional", 26100) == "Pro" && SystemStats::windowsEditionName("Core", 19045) == "Home" &&
+			SystemStats::windowsEditionName("ProfessionalWorkstation", 26100) == "Pro for Workstations" &&
+			SystemStats::windowsEditionName("Enterprise", 26100) == "Enterprise" && SystemStats::windowsEditionName("IoTEnterprise", 26100) == "IoT Enterprise" &&
+			SystemStats::windowsEditionName("ServerDatacenter", 20348) == "Datacenter", "An edition was not given its usual name");
+		check(SystemStats::windowsEditionName("iotenterprises", 26300) == "IoT Enterprise LTSC", "Edition IDs are not matched without regard to case");
+		check(SystemStats::windowsEditionName("SomethingNew", 26100) == "SomethingNew" && SystemStats::windowsEditionName("", 26100).empty(),
+			"An unknown or missing edition was changed");
+		// A long-term servicing edition never shows its raw ID, whatever this computer runs.
+		check(SystemStats::collect().single.at("os").find("EnterpriseS") == std::string::npos, "The OS line shows a raw edition ID");
+
+		// Every report, in plain text and as RTF0, with the short names BDC++ had.
+		for(const auto* name : { L"stats", L"sysinfo", L"si", L"netstat", L"ns", L"diskinfo", L"di", L"diskfree", L"df", L"uptime", L"ut",
+			L"osinfo", L"os", L"cinfo", L"ci", L"libs" }) {
+			for(const bool rich : { false, true }) {
+				tstring command = tstring(L"/") + name + (rich ? L" rtf" : L""), param, message, status;
+				bool thirdPerson = false, richText = false;
+				check(ChatCommands::checkCommand(command, param, message, status, thirdPerson, richText), "Report command was not handled");
+				check(!message.empty() && status.empty() && richText == rich && !thirdPerson, "Report command did not produce a message");
+				check(message.find(L"%[") == tstring::npos, "A report left a name unexpanded");
+				File(directory + "report-" + Text::fromT(name) + (rich ? "-rich" : "") + ".txt", File::WRITE, File::CREATE | File::TRUNCATE).write(Text::fromT(message));
+				if(rich) {
+					auto markdown = Text::fromT(message);
+					check(RichText::prepareOutgoingMessage(markdown, true, "adc://hub.example:411"), "A rich report cannot be sent as RTF0");
+				}
+				tstring previewCommand = tstring(L"/") + name + (rich ? L" rtf preview" : L" preview"), previewParam, previewMessage, previewStatus;
+				bool previewThirdPerson = false, previewRich = false;
+				check(ChatCommands::checkCommand(previewCommand, previewParam, previewMessage, previewStatus, previewThirdPerson, previewRich) &&
+					previewMessage.empty() && !previewStatus.empty() && !previewRich, "A report preview was sent or empty");
+			}
+		}
+		for(const auto* input : { L"/stats edit rtf", L"/netstat edit", L"/uptime reset", L"/stats reset preview", L"/stats edit reset", L"/uptime frobnicate" }) {
+			tstring command(input), param, message, status;
+			bool thirdPerson = false, richText = false;
+			check(ChatCommands::checkCommand(command, param, message, status, thirdPerson, richText) && message.empty() && !richText &&
+				status.find(L"Usage: /stats") == 0, "An invalid report argument was not refused");
+		}
+		{
+			tstring command = L"/stats rtf", param, message, status;
+			bool thirdPerson = false;
+			check(ChatCommands::checkCommand(command, param, message, status, thirdPerson) && message.empty() && !status.empty(),
+				"A caller that cannot send RTF0 was handed a rich report");
+		}
+		{
+			// The user's layout file: /stats reset writes the built-in layouts, an edited section replaces one report
+			// and the others keep theirs, a reset keeps the edit as .bak, and a broken file never stops a report.
+			const auto layout = directory + "StatsTemplates.txt";
+			File::deleteFile(layout);
+			File::deleteFile(layout + ".bak");
+			auto run = [](const wchar_t* input, tstring& message, tstring& status, bool& richText) {
+				tstring command(input), param;
+				bool thirdPerson = false;
+				message.clear();
+				status.clear();
+				richText = false;
+				check(ChatCommands::checkCommand(command, param, message, status, thirdPerson, richText), "Report command was not handled");
+			};
+			auto write = [&](const std::string& text) {
+				File(layout, File::WRITE, File::CREATE | File::TRUNCATE).write(text);
+			};
+			tstring message, status;
+			bool richText = false;
+
+			run(L"/stats reset", message, status, richText);
+			check(message.empty() && status.find(L"reset") != tstring::npos && File::getSize(layout) > 1000, "/stats reset did not write the layouts");
+			run(L"/uptime", message, status, richText);
+			check(message.find(L" Uptime\n |\tCLI\t") != tstring::npos && status.empty(), "The written layouts changed the uptime report");
+
+			write("preamble\n[uptime]\nMine: %[version] %[drive.path]\n[uptime-rich]\n**Mine** %[version]\n");
+			run(L"/uptime", message, status, richText);
+			// "%[drive.path]" makes the line repeat for every drive: "Mine: 0.8842-RC4 C:\" and so on.
+			check(message.find(L"Mine: ") == 0 && message.find(L"%[") == tstring::npos && message.find(L":\\") != tstring::npos && !richText &&
+				message.find(L"CLI") == tstring::npos, "An edited section was not used");
+			run(L"/uptime rtf", message, status, richText);
+			check(message.find(L"**Mine** ") == 0 && richText, "An edited rich section was not used");
+			run(L"/netstat", message, status, richText);
+			check(message.find(L"\n_[ ") == 0 && message.find(L"Network Statistics") != tstring::npos, "A report without a section lost its built-in layout");
+
+			run(L"/stats reset", message, status, richText);
+			check(File(layout + ".bak", File::READ, File::OPEN).read().find("Mine:") != std::string::npos, "A reset did not keep the edited file");
+			run(L"/uptime", message, status, richText);
+			check(message.find(L"Mine") == tstring::npos, "A reset did not restore the built-in layout");
+
+			write("[uptime]\n\xff\xfe not utf-8\n");
+			run(L"/uptime", message, status, richText);
+			check(message.find(L" Uptime\n |\tCLI\t") != tstring::npos && status.find(L"UTF-8") != tstring::npos, "A broken layout file stopped the report");
+			run(L"/uptime preview", message, status, richText);
+			check(message.empty() && status.find(L"UTF-8") != tstring::npos && status.find(L"CLI") != tstring::npos, "A preview did not show the layout warning with the report");
+
+			write("[uptime]\n\n[netstat]\nx\n");
+			run(L"/uptime", message, status, richText);
+			check(message.empty() && status.find(L"[uptime]") != tstring::npos, "An empty section was sent or not explained");
+			File::deleteFile(layout);
+			File::deleteFile(layout + ".bak");
 		}
 		SettingsManager::getInstance()->set(SettingsManager::ICON_PACK, IconManager::EMBEDDED_PACK);
 		check(GeoIPUpdate::validHostedUrl("https://github.com/example/data/releases/latest/download/GeoLite2-Country.mmdb"),

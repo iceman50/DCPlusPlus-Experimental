@@ -604,13 +604,27 @@ void HubFrame::enterImpl(const tstring& s) {
 		tstring msg;
 		tstring status;
 		bool thirdPerson = false;
+		bool richText = false;
 
 		if(PluginManager::getInstance()->onChatCommand(client, Text::fromT(s))) {
 			// Plugins, chat commands
 
-		} else if(ChatCommands::checkCommand(cmd, param, msg, status, thirdPerson)) {
+		} else if(ChatCommands::checkCommand(cmd, param, msg, status, thirdPerson, richText)) {
 			if(!msg.empty()) {
-				if(!client->hubMessage(Text::fromT(msg), thirdPerson)) {
+				if(richText) {
+					// A report written in Markdown (/stats rtf): same checks as /rtf.
+					auto richMessage = Text::fromT(msg);
+					if(!client->supportsRichText()) {
+						addStatus(T_("RTF0 is disabled or unsupported by this hub. The message was not sent; use the command without rtf for plain text."));
+						resetText = false;
+					} else if(!RichText::prepareOutgoingMessage(richMessage, true, client->getHubUrl())) {
+						addStatus(T_("The RTF0 message is too large or has no formatting, so it was not sent. Check the -rich layouts in StatsTemplates.txt."));
+						resetText = false;
+					} else if(!client->hubMessage(richMessage, false, true)) {
+						addStatus(T_("The message could not be sent because the hub connection changed."));
+						resetText = false;
+					}
+				} else if(!client->hubMessage(Text::fromT(msg), thirdPerson)) {
 					addStatus(T_("The message could not be sent because the hub connection changed."));
 					resetText = false;
 				}

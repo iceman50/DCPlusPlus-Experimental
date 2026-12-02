@@ -11,7 +11,7 @@
 <p>The Experimental window holds the theme, the icon and emoticon packages and every option that DC++
 Experimental adds to DC++; the Settings dialog keeps the options of DC++ itself. Open it from
 <em>View &gt; Experimental</em>, or with the button on the <em>Experimental</em> page of Settings (which closes
-Settings as OK does). Its tabs are <em>Themes</em>, <em>Icons</em>, <em>Emoticons</em>, <em>Chat and sharing</em>,
+Settings as OK does). Its tabs are <em>Themes</em>, <em>Icons</em>, <em>Emoticons</em>, <em>Chat and sharing</em>, <em>Chat reports</em>,
 <em>Transfers and hashing</em>, <em>Private Send</em>, <em>Protocol limits</em> and <em>Other</em>. Each tab shows its
 groups in two columns when the window is wide enough and in one otherwise, and scrolls when the window is
 too small for it. The box at the bottom shows the help for the option that has the focus.</p>
@@ -104,6 +104,35 @@ shared until they are removed or DC++ exits. Default: 0.</dd>
 they were shared (a hub, or a private chat with a user), their TTH and their location on disk. <b>Remove
 selected</b> and <b>Clear all</b> stop sharing them; <b>Refresh</b> checks again whether the files are still
 there. Files shared in chats are kept for this session only.</dd>
+</dl>
+
+<h2>Chat reports</h2>
+<dl style="margin-left: 40px;">
+  <dt>Report and Format</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_STATS">Chooses the layout to edit. Every chat report (<b>/stats</b>, <b>/netstat</b>, <b>/diskinfo</b>,
+<b>/diskfree</b>, <b>/uptime</b>, <b>/osinfo</b>, <b>/cinfo</b> and <b>/libs</b>) has a <b>Plain chat</b> layout, which is the
+BDC++ report, and an <b>RTF0 (Markdown)</b> layout, which <b>/stats rtf</b> sends as tables where the chat supports RTF0.
+Layouts are kept in StatsTemplates.txt in the settings folder. Only the layout you change is written; the rest of the file
+stays as it is, and a layout you have not changed uses the built-in one.</dd>
+  <dt>Report layout</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_STATS_EDITOR">The text of the layout, saved a moment after you stop typing, when you leave
+the box and when the window closes. <b>%[name]</b> is replaced by a value (<b>Insert value</b> lists them); a line with a repeating
+value such as <b>%[drive.path]</b> is written once for each drive or graphics adapter, and left out when there are none.
+<b>\t</b> is a tab, <b>\s</b> a space (to keep one at the end of a line), <b>\n</b> an extra line break and <b>\\</b> a
+backslash; lines starting with ; are comments. A plain layout is sent exactly as written. A Markdown layout needs at least one
+formatting construct, such as a heading, bold text or a table, and no magnet links. If StatsTemplates.txt cannot be read
+(unreadable, too large or not UTF-8), the built-in layout is shown and editing is off until the file is fixed or reset.</dd>
+  <dt>Insert value</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_STATS_INSERT">Inserts a value, such as <b>%[cpu]</b> or <b>%[ram.total]</b>, at the cursor.
+The list describes each value.</dd>
+  <dt>Reset this layout, Reset all layouts, Open the file</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_STATS_RESET"><b>Reset this layout</b> puts back the built-in text of the layout shown.
+<b>Reset all layouts</b> replaces every layout and keeps your file as StatsTemplates.txt.bak. <b>Open the file</b> opens
+StatsTemplates.txt in your text editor; this tab shows what you saved when you come back to it.</dd>
+  <dt>Preview</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_STATS_PREVIEW">The report the layout would send, made from this computer's values as you
+type. A Markdown layout is shown the way chat shows a received RTF0 message. The note below it says whether the report can be
+sent, and lists any value the layout names that does not exist.</dd>
 </dl>
 
 <h2>Transfers and hashing: file lists</h2>
