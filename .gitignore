@@ -125,3 +125,4 @@ dcpp/version-rev-id.inc
 docs/AGENTS.md
 patches/testing-build-lock.patch
 patches/libretranslate-translate.patch
+scripts/setup-build-environment.ps1
