@@ -62,6 +62,15 @@ private:
 	DownloadList downloads;
 	UserConnectionList idlers;
 
+	/** Tick of the last slow source check, which runs once per AUTODROP_INTERVAL seconds. Guarded by cs. */
+	uint64_t lastAutodrop = 0;
+
+	/** Whether the slow source check is due at @a aTick; if so, it counts as run. cs must be held. */
+	bool autodropDue(uint64_t aTick);
+
+	/** Whether a download that began at @a aStart and has fetched @a aBytes is slower than the autodrop limit allows. */
+	static bool isSlowSource(uint64_t aTick, uint64_t aStart, uint64_t aLastActivity, uint64_t aBytes);
+
 	void removeConnection(UserConnectionPtr aConn);
 	void removeDownload(Download* aDown);
 	void fileNotAvailable(UserConnection* aSource);

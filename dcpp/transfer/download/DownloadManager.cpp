@@ -28,6 +28,7 @@
 #include <dcpp/user/User.h>
 #include <dcpp/connection/UserConnection.h>
 
+#include <algorithm>
 #include <limits>
 #include <cmath>
 
@@ -54,6 +55,35 @@ DownloadManager::~DownloadManager() {
 	}
 }
 
+bool DownloadManager::autodropDue(uint64_t aTick) {
+	// Timed from the last check rather than from the tick's whole seconds being a multiple of the
+	// interval: Second events arrive a few milliseconds late, which made a multiple of the interval
+	// get skipped or hit twice when the clock sat near a second boundary. The ticks of two Second
+	// events are not exactly a second apart either, so the next check may come up to half a second
+	// early; otherwise an interval of one second would be met only by every other event.
+	const uint64_t interval = static_cast<uint64_t>(std::max(1, SETTING(AUTODROP_INTERVAL))) * 1000;
+	const uint64_t jitter = 500;
+	if(aTick + jitter < lastAutodrop + interval) {
+		return false;
+	}
+	lastAutodrop = aTick;
+	return true;
+}
+
+bool DownloadManager::isSlowSource(uint64_t aTick, uint64_t aStart, uint64_t aLastActivity, uint64_t aBytes) {
+	// A start or activity stamped after this event's tick was taken counts as no time at all, not as
+	// an enormous age (which read as "no bytes in forever" and dropped a source that had just begun).
+	const uint64_t timeElapsed = TimerManager::elapsed(aTick, aStart);
+	const uint64_t timeInactive = TimerManager::elapsed(aTick, aLastActivity);
+	const bool timeElapsedOk = timeElapsed >= static_cast<uint64_t>(static_cast<uint32_t>(SETTING(AUTODROP_ELAPSED))) * 1000;
+	const bool timeInactiveOk = timeInactive <= static_cast<uint64_t>(static_cast<uint32_t>(SETTING(AUTODROP_INACTIVITY))) * 1000;
+	// An elapsed time of 0 is possible with a limit of 0 seconds; it has no speed to measure.
+	if(!timeElapsedOk || !timeInactiveOk || aBytes == 0 || timeElapsed == 0) {
+		return false;
+	}
+	return aBytes / timeElapsed * 1000 < static_cast<uint32_t>(SETTING(AUTODROP_SPEED));
+}
+
 void DownloadManager::on(TimerManagerListener::Second, uint64_t aTick) noexcept {
 	typedef vector<pair<string, UserPtr> > TargetList;
 	TargetList dropTargets;
@@ -75,15 +105,9 @@ void DownloadManager::on(TimerManagerListener::Second, uint64_t aTick) noexcept 
 			fire(DownloadManagerListener::Tick(), tickList);
 
 		// Automatically remove or disconnect slow sources
-		if((uint32_t)(aTick / 1000) % SETTING(AUTODROP_INTERVAL) == 0) {
+		if(autodropDue(aTick)) {
 			for(auto d: downloads) {
-				uint64_t timeElapsed = aTick - d->getStart();
-				uint64_t timeInactive = aTick - d->getUserConnection().getLastActivity();
-				uint64_t bytesDownloaded = d->getPos();
-				bool timeElapsedOk = timeElapsed >= (uint32_t)SETTING(AUTODROP_ELAPSED) * 1000;
-				bool timeInactiveOk = timeInactive <= (uint32_t)SETTING(AUTODROP_INACTIVITY) * 1000;
-				bool speedTooLow = timeElapsedOk && timeInactiveOk && bytesDownloaded > 0 ?
-					bytesDownloaded / timeElapsed * 1000 < (uint32_t)SETTING(AUTODROP_SPEED) : false;
+				bool speedTooLow = isSlowSource(aTick, d->getStart(), d->getUserConnection().getLastActivity(), d->getPos());
 				bool isUserList = d->getType() == Transfer::TYPE_FULL_LIST;
 				bool onlineSourcesOk = isUserList ?
 					true : QueueManager::getInstance()->countOnlineSources(d->getPath()) >= SETTING(AUTODROP_MINSOURCES);
