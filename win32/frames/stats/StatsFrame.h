@@ -85,8 +85,9 @@ private:
 	double splitRatio;
 	bool movingSplitter;
 	long width;
-	uint32_t lastTick;
-	uint32_t scrollTick;
+	// Milliseconds on the timer's 64-bit tick; 32 bits would wrap after 49.7 days and make every later sample span the wrap.
+	uint64_t lastTick;
+	uint64_t scrollTick;
 	uint64_t lastUp;
 	uint64_t lastDown;
 	int64_t currentUp;
