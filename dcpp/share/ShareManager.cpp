@@ -4005,10 +4005,12 @@ void ShareManager::on(TimerManagerListener::Minute, uint64_t tick) noexcept {
 	}
 	// Timed from the end of the last full refresh, and never sooner than that refresh took, so a
 	// share that takes longer to scan than the interval isn't rescanned back to back. A refresh in
-	// progress is left alone rather than reported every minute.
+	// progress is left alone rather than reported every minute. This only runs once a minute, and
+	// the last refresh ended a little after the minute it started in, so the interval is rounded to
+	// the nearest minute: an hourly refresh runs every hour, not every 61 minutes.
 	if(SETTING(AUTO_REFRESH_TIME) > 0 && !refreshActive) {
 		const auto interval = std::max<uint64_t>(static_cast<uint64_t>(SETTING(AUTO_REFRESH_TIME)) * 60 * 1000, lastRefreshDuration);
-		if(lastFullUpdate + interval <= tick) {
+		if(TimerManager::reached(tick, lastFullUpdate + interval, 30 * 1000)) {
 			refresh(true, true);
 		}
 	}

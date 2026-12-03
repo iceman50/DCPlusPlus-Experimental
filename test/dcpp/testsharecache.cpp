@@ -2113,6 +2113,32 @@ TEST_F(ShareCacheTest, automatic_refresh_waits_at_least_as_long_as_the_last_refr
 	sm->join();
 }
 
+TEST_F(ShareCacheTest, automatic_refresh_runs_at_the_minute_event_nearest_the_interval) {
+	auto sm = ShareManager::getInstance();
+	{
+		WLock l(sm->cs);
+		sm->shares[sharePath] = "Virtual";
+	}
+	sm->refresh(true, false, true);
+	const uint64_t finished = sm->lastFullUpdate;
+	const uint64_t interval = static_cast<uint64_t>(SETTING(AUTO_REFRESH_TIME)) * 60 * 1000;
+	ASSERT_GT(interval, 0u);
+	sm->lastRefreshDuration = 0;
+
+	// The refresh ended a few milliseconds after the Minute event it started in, so the Minute event
+	// an interval later is a few milliseconds short of the exact time. It must still refresh, not
+	// wait another minute.
+	sm->on(TimerManagerListener::Minute(), finished + interval - 60 * 1000);
+	EXPECT_FALSE(sm->isRefreshing());
+	EXPECT_EQ(finished, sm->lastFullUpdate.load());
+
+	sm->on(TimerManagerListener::Minute(), finished + interval - 50);
+	for(int i = 0; i < 1000 && (sm->isRefreshing() || sm->lastFullUpdate == finished); ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	EXPECT_NE(finished, sm->lastFullUpdate.load());
+	sm->join();
+}
+
 TEST_F(ShareCacheTest, stopping_abandons_a_scan_and_keeps_the_share) {
 	auto sm = ShareManager::getInstance();
 	for(int i = 0; i < 50; ++i)
