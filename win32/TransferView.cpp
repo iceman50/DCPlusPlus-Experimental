@@ -1477,7 +1477,7 @@ void TransferView::starting(UpdateInfo* ui, Transfer* t) {
 	ui->setStatus(STATUS_RUNNING);
 	ui->setTransferred(t->getPos(), t->getActual(), t->getSize());
 	const UserConnection& uc = t->getUserConnection();
-	ui->setCipher(Text::toT(uc.getCipherName()));
+	ui->setCipher(Text::toT(uc.getTlsInfo()));
 	ui->setIP(Text::toT(uc.getRemoteIp()));
 	const auto location = GeoManager::getInstance()->lookup(uc.getRemoteIp());
 	ui->setCountry(Text::toT(location.format(SETTING(COUNTRY_FORMAT))), location.code);

@@ -75,6 +75,7 @@ public:
 	bool isSecure() const;
 	bool isTrusted() const;
 	string getCipherName() const;
+	string getTlsInfo() const;
 	ByteVector getKeyprint() const;
 
 	bool isOp() const { return getMyIdentity().isOp(); }

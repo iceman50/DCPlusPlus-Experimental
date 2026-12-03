@@ -829,6 +829,16 @@ void PrivateSendTab::build() {
 		addInt(cur, T_("Accepted transfer expires after"), SettingsManager::PFT_TRANSFER_MINUTES, IDH_SETTINGS_EXPERIMENTAL_PFT_TRANSFER_MINUTES,
 			T_("minutes"), 1, 10080);
 	}
+
+	{
+		auto group = addGroup(RIGHT, T_("Key exchange"), IDH_SETTINGS_EXPERIMENTAL_REQUIRE_PQ_PRIVATE);
+		auto cur = group->addChild(Grid::Seed(2, 1));
+		cur->column(0).mode = GridInfo::FILL;
+		addCheck(cur, T_("Require post-quantum key exchange for private chats and Private Send"), SettingsManager::REQUIRE_PQ_PRIVATE,
+			IDH_SETTINGS_EXPERIMENTAL_REQUIRE_PQ_PRIVATE);
+		cur->addChild(Label::Seed(T_("Both clients need TLS 1.3 with X25519MLKEM768 (OpenSSL 3.5 or later).\r\n"
+			"Otherwise the chat or transfer is refused. Applies to new connections.")))->setHelpId(IDH_SETTINGS_EXPERIMENTAL_REQUIRE_PQ_PRIVATE);
+	}
 }
 
 ProtocolLimitsTab::ProtocolLimitsTab(TabViewPtr parent, LiveSettings& live) :

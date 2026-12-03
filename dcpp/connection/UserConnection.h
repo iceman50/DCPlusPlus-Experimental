@@ -202,6 +202,8 @@ public:
 	bool isPrivateTransferSecure() const { return socket && socket->isPrivateTransferSecure(); }
 	bool isTrusted() const { return socket && socket->isTrusted(); }
 	string getCipherName() const { return socket ? socket->getCipherName() : Util::emptyString; }
+	string getTlsInfo() const { return socket ? socket->getTlsInfo() : Util::emptyString; }
+	bool isPostQuantum() const { return socket && socket->isPostQuantum(); }
 	ByteVector getKeyprint() const { return socket ? socket->getKeyprint() : ByteVector(); }
 
 	void configurePrivateTransferSocket() {

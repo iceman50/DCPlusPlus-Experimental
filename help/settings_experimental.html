@@ -267,6 +267,14 @@ Range: 1 to 1440 minutes. Default: 15 minutes.</dd>
   <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_PFT_TRANSFER_MINUTES">How long an accepted transfer may take. When the two
 clients' limits differ, the earlier one applies. Changing this never extends a transfer already under way.
 Range: 1 to 10080 minutes (one week). Default: 1440 minutes (one day).</dd>
+  <dt>Require post-quantum key exchange for private chats and Private Send</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_REQUIRE_PQ_PRIVATE">Direct encrypted private chats and Private Send
+transfers are only accepted when their connection agreed its encryption keys with a post-quantum key exchange
+(the TLS 1.3 hybrid of X25519 and ML-KEM-768), which a quantum computer built in the future could not use to read
+a recording of the chat. Both clients must be able to do it: DC++ Experimental does, and so does any client built
+with OpenSSL 3.5 or later; with others the chat or transfer is refused instead of falling back to a key exchange
+that could be undone later. Hover over the lock icon of a hub, or the Cipher column of a transfer, to see which
+key exchange a connection used. Applies to new connections. Default: off.</dd>
 </dl>
 
 <h2>Protocol limits: direct private-message channels (CCPM)</h2>

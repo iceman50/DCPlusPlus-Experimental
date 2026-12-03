@@ -1337,6 +1337,13 @@ void ConnectionManager::on(AdcCommand::INF, UserConnection* aSource, const AdcCo
 		return;
 	}
 
+	// The user can ask that private chats only use a key exchange that is safe from a future quantum computer.
+	if(pmRequested && SETTING(REQUIRE_PQ_PRIVATE) && !aSource->isPostQuantum()) {
+		aSource->send(AdcCommand(AdcCommand::SEV_FATAL, AdcCommand::ERROR_GENERIC, "CCPM connections without a post-quantum key exchange aren't allowed"));
+		putConnection(aSource);
+		return;
+	}
+
 	const bool downloadRequested = type == CONNECTION_TYPE_DOWNLOAD || checkDownload(aSource);
 	if(!downloadRequested && wasRemovedDownload(aSource->getToken(), aSource->getUser()->getCID())) {
 		// A late outgoing handshake must not be reclassified as an unsolicited

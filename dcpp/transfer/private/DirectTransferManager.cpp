@@ -541,8 +541,11 @@ DirectTransferManager::Connection& DirectTransferManager::control(const HintedUs
 		if(!connection.data && connection.peer.user == peer.user && hubHintsEqual(connection.peer.hint, peer.hint) &&
 			connection.userConnection->getState() == UserConnection::STATE_CMD &&
 			ConnectionManager::getInstance()->isPMConnectionActive(peer.user, connection.token)) {
-			if(!connection.userConnection->isPrivateTransferSecure())
+			if(!connection.userConnection->isPrivateTransferSecure()) {
+				if(SETTING(REQUIRE_PQ_PRIVATE) && !connection.userConnection->isPostQuantum())
+					throw pft::ProtocolException("Private Send is set to require a post-quantum key exchange, and this direct chat did not use one. The other client needs a TLS 1.3 post-quantum key exchange (X25519MLKEM768).");
 				throw pft::ProtocolException("Private Send requires a TLS 1.2+ direct chat using authenticated encryption and a peer certificate.");
+			}
 			if(!connection.userConnection->isSet(UserConnection::FLAG_SUPPORTS_PFT1))
 				throw pft::ProtocolException("Encrypted chat is connected, but the other client has not enabled or does not support Private Send. Ask them to enable Private Send, then reconnect the direct chat.");
 			if(requirePin && !contactAllowed(peer.user->getCID().toBase32(), connection.pin))

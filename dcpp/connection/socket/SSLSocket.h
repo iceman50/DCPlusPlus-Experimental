@@ -69,6 +69,8 @@ public:
 	virtual bool isTrusted() const noexcept;
 	bool getExpiredCertificate(time_t& notAfter) const noexcept override;
 	virtual string getCipherName() const noexcept;
+	string getTlsInfo() const noexcept override;
+	bool isPostQuantum() const noexcept override;
 	virtual ByteVector getKeyprint() const noexcept;
 	virtual bool verifyKeyprint(const string& expKeyp, bool allowUntrusted) noexcept;
 
@@ -82,8 +84,14 @@ public:
 	bool hasTLSState() const noexcept { return ssl != nullptr; }
 #endif
 
+protected:
+	/** A client handshake that has not got a first answer from the peer: see CryptoManager::avoidPostQuantumFor. */
+	void noteFailedFirstAnswer(bool timedOut) noexcept;
+
 private:
 	bool hasPendingRead();
+	/** The negotiated key exchange group, such as "X25519MLKEM768"; empty when there is none (TLS 1.2 with an RSA key exchange) or it can't be told. */
+	string getKeyExchangeGroup() const noexcept;
 
 	SSL_CTX* ctx;
 	ssl::SSL ssl;
@@ -94,6 +102,9 @@ private:
 	bool waitWant(int ret, uint32_t millis);
 	string hostName;
 	bool http = false;
+	bool classicalOnly = false;		// client: only classical key exchange groups were offered
+	bool avoidanceNoted = false;
+	uint64_t handshakeStart = 0;
 };
 
 } // namespace dcpp

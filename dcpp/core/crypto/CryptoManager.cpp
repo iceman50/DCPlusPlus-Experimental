@@ -29,6 +29,10 @@
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 
+#include <algorithm>
+#include <mutex>
+#include <unordered_map>
+
 #include <bzlib.h>
 #ifdef _WIN32
 #define CERT_CHAIN_PARA_HAS_EXTRA_FIELDS
@@ -117,6 +121,16 @@ CryptoManager::CryptoManager()
 		SSL_CTX_set_cipher_list(serverContext, ciphersuites12);
 		SSL_CTX_set_ciphersuites(serverContext, ciphersuites13);
 
+		// A library without a group list syntax or group we use keeps its own default groups.
+		if(!SSL_CTX_set1_groups_list(clientContext, keyExchangeGroups(false))) {
+			dcdebug("Could not set the TLS key exchange groups for client connections\n");
+			ERR_clear_error();
+		}
+		if(!SSL_CTX_set1_groups_list(serverContext, keyExchangeGroups(false))) {
+			dcdebug("Could not set the TLS key exchange groups for server connections\n");
+			ERR_clear_error();
+		}
+
 		SSL_CTX_set_verify(clientContext, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verify_callback);
 		SSL_CTX_set_verify(serverContext, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, verify_callback);
 	}
@@ -138,6 +152,55 @@ CryptoManager::~CryptoManager() {
 string CryptoManager::keyprintToString(const ByteVector& kp) noexcept {
 	return "SHA256/" + Encoder::toBase32(&kp[0], kp.size());
 } 
+
+const char* CryptoManager::keyExchangeGroups(bool classicalOnly) noexcept {
+	// Tuples are separated by "/": the groups of one tuple are equally preferred, and an earlier tuple
+	// beats a later one. The first message carries a key share for each group marked "*".
+	return classicalOnly ?
+		"?*X25519:?secp256r1/?X448:?secp384r1:?secp521r1/?ffdhe2048:?ffdhe3072" :
+		"?*X25519MLKEM768:?SecP256r1MLKEM768/?*X25519:?secp256r1/?X448:?secp384r1:?secp521r1/?ffdhe2048:?ffdhe3072";
+}
+
+bool CryptoManager::isPostQuantumGroup(const string& groupName) noexcept {
+	// X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024 and the plain MLKEM groups.
+	return groupName.find("MLKEM") != string::npos;
+}
+
+namespace {
+
+std::mutex postQuantumAvoidedMutex;
+// Address -> tick until which only classical groups are offered.
+std::unordered_map<string, uint64_t> postQuantumAvoided;
+const size_t MAX_AVOIDED_ADDRESSES = 256;
+
+}
+
+void CryptoManager::avoidPostQuantumFor(const string& ip, uint64_t aTick) {
+	if(ip.empty()) {
+		return;
+	}
+	std::lock_guard<std::mutex> l(postQuantumAvoidedMutex);
+	for(auto i = postQuantumAvoided.begin(); i != postQuantumAvoided.end();) {
+		i = i->second <= aTick ? postQuantumAvoided.erase(i) : std::next(i);
+	}
+	// Bounded: when full, the entry closest to expiring makes room.
+	if(postQuantumAvoided.size() >= MAX_AVOIDED_ADDRESSES && postQuantumAvoided.find(ip) == postQuantumAvoided.end()) {
+		postQuantumAvoided.erase(std::min_element(postQuantumAvoided.begin(), postQuantumAvoided.end(),
+			[](const auto& a, const auto& b) { return a.second < b.second; }));
+	}
+	postQuantumAvoided[ip] = aTick + PQ_AVOID_TIME;
+}
+
+bool CryptoManager::avoidsPostQuantum(const string& ip, uint64_t aTick) {
+	std::lock_guard<std::mutex> l(postQuantumAvoidedMutex);
+	const auto i = postQuantumAvoided.find(ip);
+	return i != postQuantumAvoided.end() && aTick < i->second;
+}
+
+void CryptoManager::forgetPostQuantumAvoided() {
+	std::lock_guard<std::mutex> l(postQuantumAvoidedMutex);
+	postQuantumAvoided.clear();
+}
 
 bool CryptoManager::TLSOk() const noexcept {
 	return certsLoaded && !keyprint.empty();

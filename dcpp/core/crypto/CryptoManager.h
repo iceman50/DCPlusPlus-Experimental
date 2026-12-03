@@ -78,6 +78,33 @@ public:
 
 	static string keyprintToString(const ByteVector& kp) noexcept;
 
+	/**
+	 * TLS 1.3 key exchange groups in order of preference, for OpenSSL's group list syntax: the hybrid of
+	 * X25519 and ML-KEM-768 first, so a recording of the traffic stays unreadable to a future quantum
+	 * computer, then classical groups for peers without it. A group a build of OpenSSL doesn't have is
+	 * skipped (the "?"), and the groups marked "*" get a key share in the first message, so a peer that
+	 * only knows X25519 doesn't cost an extra round trip. This is OpenSSL 3.5's own default list, written
+	 * out so the choice doesn't change with the library, and with the P-256 hybrid added.
+	 * @param classicalOnly leave out the post-quantum hybrids (see avoidPostQuantumFor)
+	 */
+	static const char* keyExchangeGroups(bool classicalOnly) noexcept;
+
+	/** Whether a negotiated key exchange group (such as "X25519MLKEM768") includes a post-quantum KEM. */
+	static bool isPostQuantumGroup(const string& groupName) noexcept;
+
+	/** How long a peer that failed the handshake with the post-quantum key exchange is offered only classical groups, in milliseconds. */
+	static const uint64_t PQ_AVOID_TIME = 60 * 60 * 1000;
+
+	/**
+	 * Remember that connecting to @a ip failed before it answered the first handshake message. The
+	 * post-quantum key exchange makes that message about 1.5 KB, which a few old middleboxes and servers
+	 * can't handle; the next connections to that address within PQ_AVOID_TIME offer only classical groups.
+	 */
+	static void avoidPostQuantumFor(const string& ip, uint64_t aTick);
+	static bool avoidsPostQuantum(const string& ip, uint64_t aTick);
+	/** Forget every such address; for tests. */
+	static void forgetPostQuantumAvoided();
+
 	static int idxVerifyData;
 
 private:

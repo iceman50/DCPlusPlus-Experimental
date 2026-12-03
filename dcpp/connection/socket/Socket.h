@@ -203,12 +203,16 @@ public:
 
 	virtual bool isSecure() const noexcept { return false; }
 
-	/** Full TLS 1.2+ handshake with AEAD and forward secrecy; private offers also require an exact approved peer pin. */
+	/** Full TLS 1.2+ handshake with AEAD and forward secrecy (and a post-quantum key exchange if the user requires one); private offers also require an exact approved peer pin. */
 	virtual bool isPrivateTransferSecure() const noexcept { return false; }
 	virtual bool isTrusted() const noexcept { return false; }
 	/** True when the peer's certificate has expired but was accepted (its keyprint was pinned); `notAfter` is when it expired. */
 	virtual bool getExpiredCertificate(time_t& notAfter) const noexcept { return false; }
 	virtual string getCipherName() const noexcept { return Util::emptyString; }
+	/** The TLS version, cipher and key exchange group in use, for showing to the user; empty for a plain connection. */
+	virtual string getTlsInfo() const noexcept { return Util::emptyString; }
+	/** True when the TLS key exchange included a post-quantum KEM (a hybrid such as X25519MLKEM768). */
+	virtual bool isPostQuantum() const noexcept { return false; }
 	virtual ByteVector getKeyprint() const noexcept { return ByteVector(); }
 	virtual bool verifyKeyprint(const string& expKeyp, bool allowUntrusted) noexcept { return true; };
 

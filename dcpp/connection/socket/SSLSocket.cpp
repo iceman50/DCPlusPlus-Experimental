@@ -21,6 +21,7 @@
 
 #include <dcpp/core/header/format.h>
 #include <dcpp/core/crypto/CryptoManager.h>
+#include <dcpp/core/timer/TimerManager.h>
 #include <dcpp/events/LogManager.h>
 #include <dcpp/settings/SettingsManager.h>
 
@@ -33,6 +34,14 @@
 
 namespace dcpp {
 
+namespace {
+
+// How long a peer may stay silent after the first handshake message before it is taken not to cope with it (the
+// whole connection attempt gets 30 seconds).
+constexpr uint64_t FIRST_ANSWER_TIMEOUT = 10000;
+
+}
+
 bool SSLSocket::isPrivateTransferSecure() const noexcept {
 	if(!ssl || !SSL_is_init_finished(ssl) || SSL_version(ssl) < TLS1_2_VERSION || SSL_session_reused(ssl) ||
 		SSL_get_early_data_status(ssl) == SSL_EARLY_DATA_ACCEPTED)
@@ -43,6 +52,10 @@ bool SSLSocket::isPrivateTransferSecure() const noexcept {
 	const auto cipher = SSL_get_current_cipher(ssl);
 	if(!cipher || !SSL_CIPHER_is_aead(cipher) ||
 		(SSL_version(ssl) == TLS1_2_VERSION && SSL_CIPHER_get_kx_nid(cipher) != NID_kx_ecdhe))
+		return false;
+
+	// Private chats and Private Send can be limited to key exchanges a quantum computer can't undo later.
+	if(SETTING(REQUIRE_PQ_PRIVATE) && !isPostQuantum())
 		return false;
 
 	auto certificate = SSL_get1_peer_certificate(ssl);
@@ -92,6 +105,17 @@ bool SSLSocket::waitConnected(uint32_t millis) {
 		}
 
 		checkSSL(SSL_set_fd(ssl, getSock()));
+
+		// Hubs and peers, not the web servers HTTPS downloads go to.
+		if(!http && CryptoManager::avoidsPostQuantum(getIp(), GET_TICK())) {
+			// Not an error if this fails: the groups of the context stay in use.
+			if(SSL_set1_groups_list(ssl, CryptoManager::keyExchangeGroups(true)) == 1) {
+				classicalOnly = true;
+			} else {
+				ERR_clear_error();
+			}
+		}
+		handshakeStart = GET_TICK();
 	}
 
 	if(SSL_is_init_finished(ssl)) {
@@ -105,9 +129,46 @@ bool SSLSocket::waitConnected(uint32_t millis) {
 				SSL_get_cipher(ssl), SSL_is_server(ssl) ? "server" : "client");
 			return true;
 		}
-		if(!waitWant(ret, millis)) {
+		bool ready;
+		try {
+			ready = waitWant(ret, millis);
+		} catch(const SocketException&) {
+			noteFailedFirstAnswer(false);
+			throw;
+		}
+		if(!ready) {
+			// A first message of 1.5 KB that is dropped on its way leaves no error, only silence.
+			if(GET_TICK() - handshakeStart >= FIRST_ANSWER_TIMEOUT) {
+				noteFailedFirstAnswer(true);
+			}
 			return false;
 		}
+	}
+}
+
+void SSLSocket::noteFailedFirstAnswer(bool timedOut) noexcept {
+	if(http || !ssl || SSL_is_server(ssl) || classicalOnly || avoidanceNoted) {
+		return;
+	}
+	// A user who requires a post-quantum key exchange doesn't get a connection without one.
+	if(SETTING(REQUIRE_PQ_PRIVATE)) {
+		return;
+	}
+	// Only a peer that never answered the first message says anything about the size of that message:
+	// a failed certificate check or a refused cipher comes after its answer.
+	const auto state = SSL_get_state(ssl);
+	if(state != TLS_ST_CW_CLNT_HELLO && state != TLS_ST_CR_SRVR_HELLO) {
+		return;
+	}
+	const auto& ip = getIp();
+	if(ip.empty()) {
+		return;
+	}
+	avoidanceNoted = true;
+	CryptoManager::avoidPostQuantumFor(ip, GET_TICK());
+	if(auto log = LogManager::getInstance()) {
+		log->message(str(F_("The TLS handshake with %1% got no answer to the post-quantum key exchange (%2%); connections to it in the next hour offer only classical key exchange") %
+			ip % (timedOut ? _("timed out") : _("connection closed"))), LogMessage::SEV_WARNING, _("Security"));
 	}
 }
 
@@ -379,6 +440,38 @@ std::string SSLSocket::getCipherName() const noexcept {
 		return Util::emptyString;
 
 	return SSL_get_cipher_name(ssl);
+}
+
+std::string SSLSocket::getKeyExchangeGroup() const noexcept {
+	if(!ssl || !SSL_is_init_finished(ssl))
+		return Util::emptyString;
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L
+	// The function only reads, but is declared to take a non-const SSL.
+	const char* name = SSL_get0_group_name(const_cast<::SSL*>(static_cast<const ::SSL*>(ssl)));
+	return name ? name : Util::emptyString;
+#else
+	return Util::emptyString;
+#endif
+}
+
+bool SSLSocket::isPostQuantum() const noexcept {
+	return ssl && SSL_version(ssl) >= TLS1_3_VERSION && CryptoManager::isPostQuantumGroup(getKeyExchangeGroup());
+}
+
+std::string SSLSocket::getTlsInfo() const noexcept {
+	if(!ssl || !SSL_is_init_finished(ssl))
+		return Util::emptyString;
+
+	string info = SSL_get_version(ssl);
+	info += ", ";
+	info += SSL_get_cipher_name(ssl);
+	const auto group = getKeyExchangeGroup();
+	if(!group.empty()) {
+		info += ", " + group;
+		if(isPostQuantum())
+			info += string(" (") + _("post-quantum") + ")";
+	}
+	return info;
 }
 
 ByteVector SSLSocket::getKeyprint() const noexcept {

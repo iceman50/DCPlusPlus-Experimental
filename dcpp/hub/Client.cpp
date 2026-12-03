@@ -372,6 +372,10 @@ string Client::getCipherName() const {
 	return isConnected() ? sock->getCipherName() : Util::emptyString;
 }
 
+string Client::getTlsInfo() const {
+	return isConnected() ? sock->getTlsInfo() : Util::emptyString;
+}
+
 ByteVector Client::getKeyprint() const {
 	return isConnected() ? sock->getKeyprint() : vector<uint8_t>();
 }

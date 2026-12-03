@@ -542,7 +542,7 @@ void HubFrame::updateSecureStatus() {
 			icon = IconManager::statusIcon(IDI_SECURE);
 			text = _T("[U] ");
 		}
-		text += Text::toT(client->getCipherName());
+		text += Text::toT(client->getTlsInfo());
 	}
 	status->setIcon(STATUS_SECURE, icon);
 	status->setToolTip(STATUS_SECURE, text);
