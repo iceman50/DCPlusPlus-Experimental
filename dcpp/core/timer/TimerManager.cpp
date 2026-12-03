@@ -23,42 +23,90 @@
 
 namespace dcpp {
 
+namespace {
+
+const std::chrono::seconds SECOND_INTERVAL(1);
+const std::chrono::seconds MINUTE_INTERVAL(60);
+
+}
+
+TimerSchedule::TimerSchedule(time_point start) :
+	secondDue(start + SECOND_INTERVAL),
+	minuteDue(start + MINUTE_INTERVAL)
+{
+}
+
+TimerSchedule::Due TimerSchedule::wake(time_point now) {
+	Due due = { false, false };
+	if(now < secondDue) {
+		return due;
+	}
+
+	due.second = true;
+	secondDue += SECOND_INTERVAL;
+
+	if(now >= minuteDue) {
+		due.minute = true;
+		minuteDue += MINUTE_INTERVAL;
+	}
+
+	settle(now);
+	return due;
+}
+
+void TimerSchedule::settle(time_point now) {
+	if(secondDue <= now) {
+		secondDue = now + SECOND_INTERVAL;
+	}
+	if(minuteDue <= now) {
+		minuteDue = now + MINUTE_INTERVAL;
+	}
+}
+
 TimerManager::TimerManager() {
-	// This mutex will be unlocked only upon shutdown
-	mtx.lock();
 }
 
 TimerManager::~TimerManager() {
+	// A timer thread still running would use the members below once they are gone.
+	shutdown();
 	dcassert(listeners.size() == 0);
 }
 
 void TimerManager::shutdown() {
-	mtx.unlock();
+	{
+		std::lock_guard<std::mutex> l(mtx);
+		stopping = true;
+	}
+	cv.notify_all();
 	join();
 }
 
 int TimerManager::run() {
-	int nextMin = 0;
+	TimerSchedule schedule(std::chrono::steady_clock::now());
 
-	auto now = std::chrono::steady_clock::now();
-	auto nextSecond = now + std::chrono::seconds(1);
-
-	while(!mtx.try_lock_until(nextSecond)) {
-		uint64_t t = getTick();
-		now = std::chrono::steady_clock::now();
-		nextSecond += std::chrono::seconds(1);
-		if(nextSecond < now) {
-			nextSecond = now;
+	std::unique_lock<std::mutex> l(mtx);
+	while(!stopping) {
+		if(cv.wait_until(l, schedule.nextWake(), [this] { return stopping; })) {
+			break;
 		}
 
+		const auto due = schedule.wake(std::chrono::steady_clock::now());
+		if(!due.second) {
+			// Woken before the deadline; wait out the rest of it.
+			continue;
+		}
+
+		const uint64_t t = getTick();
+
+		// Listeners run without the lock so shutdown() is never held up waiting to set the flag.
+		l.unlock();
 		fire(TimerManagerListener::Second(), t);
-		if(nextMin++ >= 60) {
+		if(due.minute) {
 			fire(TimerManagerListener::Minute(), t);
-			nextMin = 0;
 		}
+		schedule.settle(std::chrono::steady_clock::now());
+		l.lock();
 	}
-
-	mtx.unlock();
 
 	dcdebug("TimerManager done\n");
 	return 0;
