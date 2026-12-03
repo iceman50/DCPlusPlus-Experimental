@@ -19,6 +19,7 @@
 #include "stdinc.h"
 #include <dcpp/hub/NmdcHub.h>
 
+#include <dcpp/hub/ProtectedIps.h>
 #include <dcpp/message/ChatMessage.h>
 #include <dcpp/hub/ClientManager.h>
 #include <dcpp/connection/ConnectionManager.h>
@@ -113,13 +114,21 @@ string escapeStatusData(const string& data, bool preserveLayout) {
 	return escaped;
 }
 
+// Shared by every hub: the addresses are the same whichever hub asks, and one lookup is enough.
+ProtectedIps& protectedIps() {
+	// Never destroyed: its worker may still be inside a name lookup when the process ends.
+	static ProtectedIps* const list = new ProtectedIps(
+		{ "dchublist.org", "hublist.pwiam.com", "dcbase.org" },
+		[](const string& host) { return Socket::resolve(host, AF_INET); });
+	return *list;
+}
+
 } // unnamed namespace
 
 NmdcHub::NmdcHub(const string& aHubURL, bool secure) :
 Client(aHubURL, '|', secure),
 supportFlags(0),
 lastUpdate(0),
-lastProtectedIPsUpdate(0),
 encodingChecks(0)
 {
 }
@@ -1108,7 +1117,7 @@ void NmdcHub::clearFlooders(uint64_t aTick) {
 }
 
 bool NmdcHub::isProtectedIP(const string& ip) {
-	if(find(protectedIPs.begin(), protectedIPs.end(), ip) != protectedIPs.end()) {
+	if(protectedIps().contains(ip)) {
 		fire(ClientListener::StatusMessage(), this, str(F_("This hub is trying to use your client to spam %1%, please urge hub owner to fix this") % ip));
 		return true;
 	}
@@ -1209,22 +1218,9 @@ void NmdcHub::on(Minute, uint64_t aTick) noexcept {
 
 	refreshLocalIp();
 
-	if(aTick > (lastProtectedIPsUpdate + 24*3600*1000)) {
-		protectedIPs = {
-			"dchublist.org",
-			"hublist.pwiam.com",
-			"dcbase.org"
-		};
-		for(auto i = protectedIPs.begin(); i != protectedIPs.end();) {
-			*i = Socket::resolve(*i, AF_INET);
-			if(Util::isPrivateIp(*i, false))
-				i = protectedIPs.erase(i);
-			else
-				i++;
-		}
-
-		lastProtectedIPsUpdate = aTick;
-	}
+	// The first lookup used to wait until the program had run for a day, and ran here on the timer
+	// thread. It now starts at the first Minute, on a worker thread.
+	protectedIps().refreshIfDue(aTick);
 }
 
 OnlineUserList NmdcHub::getUsers() const {

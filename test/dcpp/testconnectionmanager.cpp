@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <type_traits>
 
 // Exercise the real manager transitions without opening external connections.
 // This follows the private-access pattern used by the share/cache tests.
@@ -787,4 +788,25 @@ TEST_F(ConnectionManagerTest, full_lists_larger_than_the_download_limit_are_refu
 	}
 	settings->unset(SettingsManager::MAX_FILELIST_SIZE);
 	settings->unset(SettingsManager::MAX_FILELIST_DOWNLOAD_SIZE);
+}
+
+TEST_F(ConnectionManagerTest, nmdc_flood_records_keep_full_ticks_after_49_days_of_uptime) {
+	// The records held the tick in 32 bits; once the tick passed 2^32 ms every record looked expired
+	// at the next search and flood detection stopped.
+	RecordingHub hub("dchub://flood.example");
+	const uint64_t late = (uint64_t(1) << 32) + 5000;
+	static_assert(std::is_same<NmdcHub::FloodMap::value_type::second_type, uint64_t>::value, "flood ticks must be 64-bit");
+	hub.seekers.emplace_back("Hub:seeker", late);
+	hub.flooders.emplace_back("Hub:flooder", late);
+
+	hub.clearFlooders(late + 1000);
+	EXPECT_EQ(1U, hub.seekers.size());
+	EXPECT_EQ(1U, hub.flooders.size());
+
+	// A seeker is forgotten after five seconds, a flooder after two minutes.
+	hub.clearFlooders(late + 5001);
+	EXPECT_TRUE(hub.seekers.empty());
+	EXPECT_EQ(1U, hub.flooders.size());
+	hub.clearFlooders(late + 120001);
+	EXPECT_TRUE(hub.flooders.empty());
 }

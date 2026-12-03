@@ -95,13 +95,11 @@ private:
 	string lastMyInfoD;
 	string localIp;
 
-	typedef list<pair<string, uint32_t> > FloodMap;
+	// The second is a tick in milliseconds; 32 bits wrap after 49.7 days, after which every entry looked expired and flood detection stopped.
+	typedef list<pair<string, uint64_t> > FloodMap;
 	typedef FloodMap::iterator FloodIter;
 	FloodMap seekers;
 	FloodMap flooders;
-
-	uint64_t lastProtectedIPsUpdate;
-	StringList protectedIPs;
 
 	NmdcHub(const string& aHubURL, bool secure = false);
 	virtual ~NmdcHub();
