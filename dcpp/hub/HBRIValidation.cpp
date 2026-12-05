@@ -87,6 +87,17 @@ namespace {
 		}
 	}
 
+	/** The final word on a failed validation. Nothing is turned off: the hub just doesn't publish an address it
+	couldn't verify, so other users can't reach this one over that protocol until a validation succeeds. */
+	void reportFailure(const HBRIValidator::MessageCallback& callback, const string& reason, bool v6) noexcept {
+		try {
+			report(callback, str(F_("Validation failed: %1%. The %2% address will not be advertised in this hub; "
+				"reconnect to try again.") % reason % (v6 ? "IPv6" : "IPv4")));
+		} catch(...) {
+			dcdebug("HBRI: failure report failed\n");
+		}
+	}
+
 	string formatEndpoint(const string& ip, const string& port, bool v6) {
 		return v6 ? str(dcpp_fmt("[%1%]:%2%") % ip % port) :
 			str(dcpp_fmt("%1%:%2%") % ip % port);
@@ -273,6 +284,11 @@ void HBRIValidator::validateResponse(const string& response) {
 		if(message.size() > 512) {
 			message.resize(512);
 		}
+		// 150 is what a hub answers for a token it doesn't know or that has expired; 155 is the protocol's
+		// HBRI timeout. Both mean "ask again", unlike a verdict on the address itself.
+		if(status == "150" || status == "155") {
+			throw Rejected(message);
+		}
 		throw Exception(message);
 	}
 }
@@ -299,7 +315,8 @@ bool HBRIValidator::runValidation(const ConnectInfo& connectInfo, const string& 
 }
 
 void HBRIValidator::run(const ConnectInfo& connectInfo, const string& request,
-	const std::shared_ptr<std::atomic_bool>& stopping, const MessageCallback& callback) noexcept
+	const std::shared_ptr<std::atomic_bool>& stopping, const MessageCallback& callback,
+	const RejectedCallback& onRejected) noexcept
 {
 	dcdebug("HBRI: validating %s endpoint %s:%s (secure: %s)\n",
 		connectInfo.v6 ? "IPv6" : "IPv4", connectInfo.ip.c_str(), connectInfo.port.c_str(),
@@ -316,27 +333,41 @@ void HBRIValidator::run(const ConnectInfo& connectInfo, const string& request,
 		if(!stopping->load(std::memory_order_relaxed)) {
 			report(callback, _("Validation succeeded"));
 		}
+	} catch(const Rejected& e) {
+		if(!stopping->load(std::memory_order_relaxed)) {
+			// The token was unknown or too old (a challenge that reaches the client late is enough): ask the
+			// hub for a new one before giving up.
+			bool retrying = false;
+			try {
+				retrying = onRejected && onRejected();
+			} catch(...) {
+				retrying = false;
+			}
+			if(retrying) {
+				report(callback, str(F_("The hub rejected the %2% validation (%1%); asking it for a new challenge...") %
+					e.getError() % (connectInfo.v6 ? "IPv6" : "IPv4")));
+			} else {
+				reportFailure(callback, e.getError(), connectInfo.v6);
+			}
+		}
 	} catch(const Exception& e) {
 		if(!stopping->load(std::memory_order_relaxed)) {
-			report(callback, str(F_("Validation failed: %1%. %2% connectivity has been disabled in this hub.") %
-				e.getError() % (connectInfo.v6 ? "IPv6" : "IPv4")));
+			reportFailure(callback, e.getError(), connectInfo.v6);
 		}
 	} catch(const std::exception& e) {
 		if(!stopping->load(std::memory_order_relaxed)) {
-			report(callback, str(F_("Validation failed: %1%. %2% connectivity has been disabled in this hub.") %
-				e.what() % (connectInfo.v6 ? "IPv6" : "IPv4")));
+			reportFailure(callback, e.what(), connectInfo.v6);
 		}
 	} catch(...) {
 		if(!stopping->load(std::memory_order_relaxed)) {
-			report(callback, str(F_("Validation failed: %1%. %2% connectivity has been disabled in this hub.") %
-				invalidResponse() % (connectInfo.v6 ? "IPv6" : "IPv4")));
+			reportFailure(callback, invalidResponse(), connectInfo.v6);
 		}
 	}
 }
 
 HBRIValidator::HBRIValidator(const ConnectInfo& connectInfo, const string& request,
-	MessageCallback callback) : stopping(std::make_shared<std::atomic_bool>(false)),
-	worker(&HBRIValidator::run, connectInfo, request, stopping, std::move(callback))
+	MessageCallback callback, RejectedCallback onRejected) : stopping(std::make_shared<std::atomic_bool>(false)),
+	worker(&HBRIValidator::run, connectInfo, request, stopping, std::move(callback), std::move(onRejected))
 {
 }
 

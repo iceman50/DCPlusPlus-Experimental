@@ -10,6 +10,7 @@
 #ifndef DCPLUSPLUS_DCPP_HBRI_VALIDATION_H
 #define DCPLUSPLUS_DCPP_HBRI_VALIDATION_H
 
+#include <dcpp/core/classes/Exception.h>
 #include <dcpp/core/header/typedefs.h>
 
 #include <atomic>
@@ -35,8 +36,20 @@ public:
 	};
 
 	using MessageCallback = std::function<void(const string&)>;
+	/** Called when the hub turned the token down (see Rejected). Returns true when the caller has asked
+	the hub for a new challenge, so that the failure isn't reported as final. Runs on the worker thread. */
+	using RejectedCallback = std::function<bool()>;
 
-	HBRIValidator(const ConnectInfo& connectInfo, const string& request, MessageCallback callback);
+	/** The hub answered the validation request with a token error (STA 150 or 155): it doesn't know the
+	token or it has expired, as happens when the challenge reached the client late. Not a verdict on the
+	address itself, so a new challenge is worth asking for. */
+	class Rejected : public Exception {
+	public:
+		using Exception::Exception;
+	};
+
+	HBRIValidator(const ConnectInfo& connectInfo, const string& request, MessageCallback callback,
+		RejectedCallback onRejected = nullptr);
 	~HBRIValidator();
 
 	HBRIValidator(const HBRIValidator&) = delete;
@@ -68,7 +81,8 @@ private:
 	static bool runValidation(const ConnectInfo& connectInfo, const string& request,
 		const std::atomic_bool& stopping, const MessageCallback& callback);
 	static void run(const ConnectInfo& connectInfo, const string& request,
-		const std::shared_ptr<std::atomic_bool>& stopping, const MessageCallback& callback) noexcept;
+		const std::shared_ptr<std::atomic_bool>& stopping, const MessageCallback& callback,
+		const RejectedCallback& onRejected) noexcept;
 
 	std::shared_ptr<std::atomic_bool> stopping;
 	std::thread worker;

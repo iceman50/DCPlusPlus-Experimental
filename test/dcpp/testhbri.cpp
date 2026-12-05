@@ -52,3 +52,28 @@ TEST(testhbri, validates_adc_status_response)
 	EXPECT_THROW(HBRIValidator::validateResponse(string("CSTA 000 Invalid") + static_cast<char>(0xFF)), Exception);
 	EXPECT_THROW(HBRIValidator::validateResponse(string(8193, 'x')), Exception);
 }
+
+TEST(testhbri, token_errors_are_told_apart_from_other_rejections)
+{
+	// An unknown or expired token (150) and an HBRI timeout (155) are worth another challenge...
+	EXPECT_THROW(HBRIValidator::validateResponse("CSTA 150 Invalid\\svalidation\\stoken"), HBRIValidator::Rejected);
+	EXPECT_THROW(HBRIValidator::validateResponse("CSTA 155 Timeout"), HBRIValidator::Rejected);
+
+	try {
+		HBRIValidator::validateResponse("CSTA 150 Invalid\\svalidation\\stoken");
+		FAIL();
+	} catch(const HBRIValidator::Rejected& e) {
+		EXPECT_EQ("Invalid validation token", e.getError());
+	}
+
+	// ... a verdict on the address, or a malformed answer, is not.
+	for(const auto response: { "CSTA 151 Wrong\\sprotocol", "CSTA 142 Rejected", "CSTA 250 Fatal", "CSTA 0x0 Invalid" }) {
+		try {
+			HBRIValidator::validateResponse(response);
+			FAIL() << response;
+		} catch(const HBRIValidator::Rejected&) {
+			FAIL() << response << " must not be retried";
+		} catch(const Exception&) {
+		}
+	}
+}

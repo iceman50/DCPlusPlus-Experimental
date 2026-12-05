@@ -128,6 +128,11 @@ private:
 	bool supportsTIGR;
 	bool supportsBBS0;
 	std::unique_ptr<HBRIValidator> hbriValidator;
+	/** How many times, in this connection, a rejected validation token made us ask the hub for a new
+	challenge (see requestNewHBRIChallenge). */
+	std::atomic<unsigned> hbriRetries { 0 };
+	/** Set from the validator's thread: the secondary address to re-announce in the next INF (0 none, 4, 6). */
+	std::atomic<int> hbriReannounce { 0 };
 
 	static const vector<StringList> searchExts;
 
@@ -170,6 +175,11 @@ private:
 	void sendRawCommand(const string& command) noexcept;
 	AdcCommand getHBRIRequest(bool v6, const string& token);
 	void resetHBRI() noexcept;
+	/** The hub turned our validation token down (it expired or was lost, for instance because the challenge
+	reached us late). A hub only sends a challenge when the secondary address in our INF is new to it, so
+	announce that address again. Returns false when the retries of this connection are used up. Runs on the
+	validator's thread. */
+	bool requestNewHBRIChallenge(bool v6) noexcept;
 	void sendUDP(const AdcCommand& cmd) noexcept;
 	void unknownProtocol(uint32_t target, const string& protocol, const string& token);
 	bool secureAvail(uint32_t target, const string& protocol, const string& token, bool& secure);

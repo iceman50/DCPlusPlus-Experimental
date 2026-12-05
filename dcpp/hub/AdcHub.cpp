@@ -901,7 +901,29 @@ void AdcHub::handle(AdcCommand::TCP, AdcCommand& c) noexcept {
 	hbriValidator = std::make_unique<HBRIValidator>(connectInfo,
 		getHBRIRequest(v6, token).toString(sid), [this](const string& message) {
 			fire(ClientListener::StatusMessage(), this, message);
-		});
+		}, [this, v6] { return requestNewHBRIChallenge(v6); });
+}
+
+bool AdcHub::requestNewHBRIChallenge(bool v6) noexcept {
+	// A hub that keeps refusing must not be asked forever.
+	constexpr unsigned maxRetries = 2;
+	auto used = hbriRetries.load();
+	do {
+		if(used >= maxRetries) {
+			return false;
+		}
+	} while(!hbriRetries.compare_exchange_weak(used, used + 1));
+
+	try {
+		if(!isConnected()) {
+			return false;
+		}
+		hbriReannounce = v6 ? 6 : 4;
+		info();
+		return true;
+	} catch(...) {
+		return false;
+	}
 }
 
 AdcCommand AdcHub::getHBRIRequest(bool v6, const string& token) {
@@ -1426,6 +1448,13 @@ void AdcHub::infoImpl() {
 	infoPending = false;
 	reloadSettings(false);
 
+	// A hub issues an HBRI challenge only when the secondary address in an INF is new to it. After it has
+	// rejected our token, forget that we sent the address so that it is sent again.
+	if(const auto family = hbriReannounce.exchange(0)) {
+		lastInfoMap.erase(family == 6 ? "I6" : "I4");
+		lastInfoMap.erase(family == 6 ? "U6" : "U4");
+	}
+
 	AdcCommand c(AdcCommand::CMD_INF, AdcCommand::TYPE_BROADCAST);
 
 	if (state == STATE_NORMAL) {
@@ -1677,6 +1706,8 @@ void AdcHub::on(Connected c) noexcept {
 	clearUsers();
 	Client::on(c);
 	resetHBRI();
+	hbriRetries = 0;
+	hbriReannounce = 0;
 
 	if(state != STATE_PROTOCOL) {
 		return;

@@ -266,6 +266,37 @@ TEST_F(AdcLoginTest, NmdcBanDuringLoginDisablesAutoReconnect) {
 	EXPECT_TRUE(hub.getAutoReconnect());
 }
 
+TEST_F(AdcLoginTest, RejectedHbriTokenAnnouncesTheSecondaryAddressAgain) {
+	// A hub issues an HBRI challenge only for a secondary address that is new to it, so a retry after a
+	// rejected token has to put the address back into the next INF; an ordinary update must not.
+	SettingsManager::getInstance()->set(SettingsManager::INCOMING_CONNECTIONS6, SettingsManager::INCOMING_PASSIVE);
+	LoginHub hub;
+	hub.begin();
+	hub.acknowledge();
+	ASSERT_FALSE(hub.outgoing.empty());
+	string value;
+	ASSERT_TRUE(AdcCommand(hub.outgoing[1].substr(0, hub.outgoing[1].size() - 1)).getParam("I6", 0, value))
+		<< hub.outgoing[1];
+
+	// Nothing about the address changed: it isn't sent again.
+	changeDescription(hub, "unrelated-update");
+	ASSERT_EQ(3u, hub.outgoing.size());
+	EXPECT_FALSE(AdcCommand(hub.outgoing.back().substr(0, hub.outgoing.back().size() - 1)).getParam("I6", 0, value));
+
+	// Once the validator asked for a new challenge, the next INF carries it, for that family only.
+	hub.hbriReannounce = 6;
+	hub.infoImpl();
+	ASSERT_EQ(4u, hub.outgoing.size());
+	AdcCommand again(hub.outgoing.back().substr(0, hub.outgoing.back().size() - 1));
+	EXPECT_TRUE(again.getParam("I6", 0, value));
+	EXPECT_EQ(0, hub.hbriReannounce.load());
+	EXPECT_FALSE(again.getParam("I4", 0, value));
+
+	// ... and only once.
+	hub.infoImpl();
+	EXPECT_EQ(4u, hub.outgoing.size());
+}
+
 TEST_F(AdcLoginTest, BBSBoardsPerHubAreCapped) {
 	const string url = "adc://login.example.invalid:411";
 	SettingsManager::getInstance()->set(SettingsManager::BBS_MAX_BOARDS, 2);
