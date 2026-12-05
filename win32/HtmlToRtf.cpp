@@ -184,7 +184,17 @@ Parser::Parser(dwt::RichTextBox* box, string aHubUrl, const ThemeManager::Theme*
 	hubUrl(std::move(aHubUrl)), recipient(aRecipient), theme(aTheme) {
 	// create a default context with the Rich Edit control's current formatting.
 	contexts.emplace_back(box, *this);
-	const auto width = std::max(1L, box->getClientSize().x);
+	auto width = std::max(1L, box->getClientSize().x);
+	/* The client width only excludes the vertical scroll bar while it is shown, but chat history
+	grows after this conversion: the message being converted (or later ones) can make the bar
+	appear and narrow the client area, which would push a table's right edge out of view. Size
+	tables for the narrower layout whenever the bar can appear and isn't visible right now. */
+	if(::GetWindowLongPtr(box->handle(), GWL_STYLE) & WS_VSCROLL) {
+		SCROLLBARINFO bar = { sizeof(SCROLLBARINFO) };
+		const bool shown = ::GetScrollBarInfo(box->handle(), OBJID_VSCROLL, &bar) &&
+			!(bar.rgstate[0] & (STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN));
+		if(!shown) width = std::max(1L, width - box->getSystemMetric(SM_CXVSCROLL));
+	}
 	tableWidthTwips = std::clamp(static_cast<int>(width * 15.0 / dwt::util::dpiFactor()), 1440, 30000);
 }
 
