@@ -47,6 +47,80 @@ void logUnsafeEndpoint(const string& ip, const string& port, const string& hubUr
 		LogMessage::SEV_WARNING, _("Security"));
 }
 
+/** The same keyprint string with its letter case and any base32 padding removed, to tell a different
+spelling of the same hash from a different hash. */
+string normalizedKeyprint(string kp) {
+	kp.erase(std::remove(kp.begin(), kp.end(), '='), kp.end());
+	std::transform(kp.begin(), kp.end(), kp.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+	return kp;
+}
+
+/** Peer-supplied text for a log line: printable ASCII only and bounded, so that it can't break the line or
+flood the log. */
+string logSafe(const string& text, size_t maxLength = 96) {
+	string ret;
+	for(unsigned char c: text) {
+		if(ret.size() >= maxLength) { ret += "..."; break; }
+		ret += (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '?';
+	}
+	return ret;
+}
+
+/** Say why a peer's keyprint check failed. The certificate verification log line only names the certificate
+(and says nothing about the peer or what was compared); this one names the user and shows both keyprints, so
+a stale advertised keyprint, a differently formatted one and an intercepted connection can be told apart.
+Logged once per user per interval: a peer that keeps retrying would otherwise fill the log. */
+void logKeyprintFailure(UserConnection* conn, const string& advertised) {
+	// No keyprint advertised isn't a mismatch (and is the normal case for many clients).
+	if(advertised.empty())
+		return;
+
+	static CriticalSection cs;
+	static std::unordered_map<CID, uint64_t> lastLogged;
+	const uint64_t interval = 10 * 60 * 1000;
+	const auto now = GET_TICK();
+	const auto& cid = conn->getUser()->getCID();
+	{
+		Lock l(cs);
+		auto i = lastLogged.find(cid);
+		if(i != lastLogged.end() && now - i->second < interval)
+			return;
+		if(lastLogged.size() >= 256) {
+			for(auto j = lastLogged.begin(); j != lastLogged.end();) {
+				if(now - j->second >= interval) j = lastLogged.erase(j); else ++j;
+			}
+			if(lastLogged.size() >= 256)
+				lastLogged.clear();
+		}
+		lastLogged[cid] = now;
+	}
+
+	const auto cm = ClientManager::getInstance();
+	const auto& hub = conn->getHubUrl();
+	const auto nick = cm->getNick(conn->getHintedUser());
+	auto client = cm->getField(cid, hub, "VE");
+	if(client.empty())
+		client = _("unknown client");
+
+	const auto presentedBytes = conn->getKeyprint();
+	const auto presented = presentedBytes.empty() ? string() : CryptoManager::keyprintToString(presentedBytes);
+
+	string detail;
+	if(presented.empty())
+		detail = _("no certificate was presented");
+	else if(advertised == presented)
+		detail = _("the keyprints match, so the certificate chain failed verification");
+	else if(normalizedKeyprint(advertised) == normalizedKeyprint(presented))
+		detail = _("the keyprints differ only in letter case or padding");
+	else
+		detail = _("the keyprints are different");
+
+	LogManager::getInstance()->message(str(F_("Keyprint check failed for %1% (%2%) on %3%: its hub info advertises %4% but its "
+		"certificate is %5% (%6%)") % nick % logSafe(client) % logSafe(hub, 200) % logSafe(advertised) %
+		(presented.empty() ? string("-") : presented) % detail),
+		LogMessage::SEV_WARNING, _("Certificates"));
+}
+
 bool matchesConnectionHub(const HintedUser& queuedUser, const CID& cid, const string& hubUrl) {
 	return queuedUser.user->getCID() == cid &&
 		hubHintMatches(queuedUser.hint, hubUrl);
@@ -1398,7 +1472,11 @@ bool ConnectionManager::checkKeyprint(UserConnection* aSource) {
 		return true;
 
 	string kp = ClientManager::getInstance()->getField(aSource->getUser()->getCID(), aSource->getHubUrl(), "KP");
-	return aSource->verifyKeyprint(kp, SETTING(ALLOW_UNTRUSTED_CLIENTS));
+	if(aSource->verifyKeyprint(kp, SETTING(ALLOW_UNTRUSTED_CLIENTS)))
+		return true;
+
+	logKeyprintFailure(aSource, kp);
+	return false;
 }
 
 pair<bool, ConnectionType> ConnectionManager::checkToken(UserConnection* uc) {
