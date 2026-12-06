@@ -22,6 +22,8 @@
 
 #include <openssl/evp.h>
 
+#include <stdexcept>
+
 namespace dcpp {
 namespace web {
 
@@ -169,6 +171,23 @@ string truncateUtf8(const string& s, size_t maxBytes) {
 		--cut;
 	}
 	return s.substr(0, cut);
+}
+
+string sha256Hex(const string& data) {
+	unsigned char md[EVP_MAX_MD_SIZE];
+	unsigned int len = 0;
+	if(EVP_Digest(data.data(), data.size(), md, &len, EVP_sha256(), nullptr) != 1) {
+		throw std::runtime_error("SHA-256 failed");
+	}
+
+	static const char hex[] = "0123456789abcdef";
+	string out;
+	out.reserve(len * 2);
+	for(unsigned int i = 0; i < len; ++i) {
+		out += hex[md[i] >> 4];
+		out += hex[md[i] & 0x0F];
+	}
+	return out;
 }
 
 string randomUuid() {

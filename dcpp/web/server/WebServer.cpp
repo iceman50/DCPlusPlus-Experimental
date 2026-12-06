@@ -212,7 +212,7 @@ private:
 
 	void serve();
 	void serveHttp(string& pending);
-	void serveWebSocket(string& pending);
+	void serveWebSocket(string& pending, const HttpRequest& request);
 	bool tlsHandshake();
 	void writeAll(const string& data);
 	void respondError(int status, const string& message, const string& path);
@@ -394,7 +394,7 @@ void WebServer::Connection::serveHttp(string& pending) {
 			string accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
 				"Sec-WebSocket-Accept: " + ws::acceptKey(request.header("Sec-WebSocket-Key")) + "\r\n\r\n";
 			writeAll(accept);
-			serveWebSocket(pending);
+			serveWebSocket(pending, request);
 			return;
 		}
 
@@ -420,11 +420,11 @@ void WebServer::Connection::serveHttp(string& pending) {
 	}
 }
 
-void WebServer::Connection::serveWebSocket(string& pending) {
+void WebServer::Connection::serveWebSocket(string& pending, const HttpRequest& request) {
 	const auto& limits = server.limits;
 	auto socket = std::make_shared<WebSocketConnection>(id, ip, secure);
 	socket->setWake([this] { wakeup.signal(); });
-	server.handler.webSocketOpened(socket);
+	server.handler.webSocketOpened(socket, request);
 
 	ws::Reader reader(limits.maxWebSocketMessage);
 	if(!pending.empty()) {

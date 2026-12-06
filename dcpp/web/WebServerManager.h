@@ -1,0 +1,167 @@
+/*
+ * Copyright (C) 2026 iceman50
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef DCPLUSPLUS_DCPP_WEB_SERVER_MANAGER_H
+#define DCPLUSPLUS_DCPP_WEB_SERVER_MANAGER_H
+
+#include <dcpp/core/Singleton.h>
+#include <dcpp/core/timer/TimerManager.h>
+#include <dcpp/web/FileServer.h>
+#include <dcpp/web/WebServerSettings.h>
+#include <dcpp/web/api/ApiModule.h>
+#include <dcpp/web/api/WebUserManager.h>
+#include <dcpp/web/server/TaskPool.h>
+#include <dcpp/web/server/WebServer.h>
+#include <dcpp/web/server/WebTls.h>
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+
+namespace dcpp {
+namespace web {
+
+/** A request that arrived through the router, with what the router needs to know about the transport. */
+struct RouterRequest {
+	ApiRequest& apiRequest;
+	bool isSecure;
+	/** Set for WebSocket requests: attaches the socket to a session that has just been authenticated. */
+	const std::function<void (const SessionPtr&)>* authenticationCallback;
+	const std::string& ip;
+};
+
+/**
+ * The web API: owns the server, the users, the settings and the modules, and turns requests into
+ * calls on the session's modules. Nothing here listens until start() is called, and start() refuses
+ * to run without an administrator account.
+ */
+class WebServerManager : public Singleton<WebServerManager>, private WebServerHandler, private TimerManagerListener {
+public:
+	typedef std::function<std::unique_ptr<ApiModule> (Session*)> ModuleFactory;
+
+	/** The longest a deferred HTTP request waits for its answer. */
+	static constexpr int deferredTimeoutSeconds = 60;
+	/** A socket that hasn't logged in after this long is closed. */
+	static constexpr int socketAuthTimeoutSeconds = 60;
+	/** The largest body of an API request. */
+	static constexpr size_t maxApiBodySize = 8 * 1024 * 1024;
+
+	/** Where web-users.json and web-server.json are read and written (a folder, with a trailing separator). */
+	void setConfigDir(const std::string& dir);
+	void setResourcePath(const std::string& path) { fileServer.setResourcePath(path); }
+	/** Where the generated certificate is kept. */
+	void setCertificateDir(const std::string& dir) { certificateDir = dir; }
+
+	void load();
+	void save();
+
+	/**
+	 * Listen as the settings say. Returns false (and logs why) when the configuration is unusable or
+	 * nothing could be opened. Loads nothing: call load() first.
+	 */
+	bool start();
+	void stop();
+	bool isRunning() const noexcept { return running; }
+
+	WebUserManager& getUserManager() noexcept { return userManager; }
+	WebServerSettings& getSettings() noexcept { return settings; }
+	WebServer& getServer() noexcept { return server; }
+	FileServer& getFileServer() noexcept { return fileServer; }
+
+	/** The ports that were actually bound ("" when not listening). */
+	std::string getPlainPort() const;
+	std::string getTlsPort() const;
+	/** SHA-256 of the TLS certificate, or "" when TLS isn't on. */
+	std::string getTlsFingerprint() const;
+
+	void registerModule(const std::string& name, ModuleFactory factory);
+	std::unique_ptr<ApiModule> createModule(const std::string& name, Session* session) const;
+
+	/** Run a function on a worker thread. */
+	bool addAsyncTask(std::function<void ()> task);
+
+	void log(const std::string& message, int severity) const;
+
+	/** Route a request to the session's modules. Never throws. */
+	int routeRequest(RouterRequest& request) noexcept;
+
+	/** Remove expired sessions and refresh tokens, close sockets that never logged in, save what changed. */
+	void runMaintenance(uint64_t tick, time_t now);
+
+	/** Called by the application when the whole client should exit (system/shutdown). */
+	void setShutdownF(std::function<void ()> f) { shutdownF = std::move(f); }
+	const std::function<void ()>& getShutdownF() const noexcept { return shutdownF; }
+
+private:
+	friend class Singleton<WebServerManager>;
+	WebServerManager();
+	~WebServerManager();
+
+	struct SocketState;
+
+	// WebServerHandler
+	size_t maxBodySize(const HttpRequest& request) override;
+	HttpResponse handleHttp(const HttpRequest& request, const ConnectionInfo& info) override;
+	bool acceptWebSocket(const HttpRequest& request, const ConnectionInfo& info, HttpResponse& refusal) override;
+	void webSocketOpened(const std::shared_ptr<WebSocketConnection>& socket, const HttpRequest& request) override;
+	void webSocketMessage(const std::shared_ptr<WebSocketConnection>& socket, const std::string& text) override;
+	void webSocketClosed(const std::shared_ptr<WebSocketConnection>& socket) override;
+
+	// TimerManagerListener
+	void on(TimerManagerListener::Second, uint64_t tick) noexcept override;
+
+	HttpResponse handleApiHttp(const HttpRequest& request, const ConnectionInfo& info);
+	void handleSocketRequest(const std::shared_ptr<WebSocketConnection>& socket, const std::string& text);
+	static void sendSocketResponse(const std::shared_ptr<WebSocketConnection>& socket, int callbackId, int code, const json& data, const json& error);
+	int routeAuthRequest(RouterRequest& request);
+	void onSocketAuthenticated(const SessionPtr& session, const std::shared_ptr<WebSocketConnection>& socket);
+	void detachSocket(const std::shared_ptr<WebSocketConnection>& socket);
+	void onSessionRemoved(const SessionPtr& session, bool userChanged);
+	static bool sameOrigin(const HttpRequest& request);
+
+	class SessionWatcher;
+
+	WebServerSettings settings;
+	WebUserManager userManager;
+	FileServer fileServer;
+	TaskPool pool;
+	WebServer server;
+	std::unique_ptr<SessionWatcher> watcher;
+
+	std::string configDir;
+	std::string certificateDir;
+	std::unique_ptr<WebTlsContext> tls;
+	std::string plainPort, tlsPort;
+
+	std::atomic<bool> running { false };
+	std::atomic<bool> timerAdded { false };
+	std::atomic<int> maintenanceCounter { 0 };
+	std::function<void ()> shutdownF;
+
+	mutable std::mutex mutex;
+	std::map<std::string, ModuleFactory> factories;
+	std::map<uint64_t, std::shared_ptr<WebSocketConnection>> sockets;
+	std::mutex lifecycleMutex;
+
+};
+
+}
+}
+
+#endif

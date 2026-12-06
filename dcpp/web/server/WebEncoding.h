@@ -36,6 +36,9 @@ bool base64Decode(const string& text, string& out);
 /** SHA-1 digest, as the WebSocket handshake needs it (20 raw bytes). */
 string sha1(const string& data);
 
+/** SHA-256 of the data as 64 lower-case hex digits. */
+string sha256Hex(const string& data);
+
 /** Whether the bytes are well-formed UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF. */
 bool isValidUtf8(const char* data, size_t len) noexcept;
 inline bool isValidUtf8(const string& s) noexcept { return isValidUtf8(s.data(), s.size()); }

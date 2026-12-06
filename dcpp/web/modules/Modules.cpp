@@ -1,0 +1,47 @@
+/*
+ * Copyright (C) 2026 iceman50
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "stdinc.h"
+#include <dcpp/web/modules/Modules.h>
+
+#include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/modules/SessionApi.h>
+#include <dcpp/web/modules/SettingApi.h>
+#include <dcpp/web/modules/SystemApi.h>
+#include <dcpp/web/modules/WebUserApi.h>
+
+namespace dcpp {
+namespace web {
+
+namespace {
+
+template<class T>
+void add(WebServerManager& manager, const char* name) {
+	manager.registerModule(name, [](Session* s) { return std::unique_ptr<ApiModule>(new T(s)); });
+}
+
+}
+
+void registerModules(WebServerManager& manager) {
+	add<SessionApi>(manager, "sessions");
+	add<SettingApi>(manager, "settings");
+	add<SystemApi>(manager, "system");
+	add<WebUserApi>(manager, "web_users");
+}
+
+}
+}

@@ -109,7 +109,8 @@ public:
 	/** Decide a WebSocket upgrade. Return false and fill in `refusal` to turn it down. */
 	virtual bool acceptWebSocket(const HttpRequest& request, const ConnectionInfo& info, HttpResponse& refusal) = 0;
 
-	virtual void webSocketOpened(const std::shared_ptr<WebSocketConnection>& socket) = 0;
+	/** The upgrade request is passed along so the application can see the path and headers the socket was opened with. */
+	virtual void webSocketOpened(const std::shared_ptr<WebSocketConnection>& socket, const HttpRequest& request) = 0;
 	/** A complete text message. Must not block for long: hand the work to another thread. */
 	virtual void webSocketMessage(const std::shared_ptr<WebSocketConnection>& socket, const string& text) = 0;
 	/** Called once, after the socket has gone; send() on it fails from here on. */
@@ -162,6 +163,9 @@ public:
 	 * @throws SocketException when nothing could be bound, std::invalid_argument for a bad address
 	 */
 	string listen(const string& bindAddress, const string& port, SSL_CTX* tls);
+
+	/** Replace the limits; only takes effect for connections made after the next listen(), so call it before listening. */
+	void setLimits(const Limits& l) { limits = l; }
 
 	/** Close the listeners and all connections, wait for the threads, and return. Safe to repeat. */
 	void stop();
