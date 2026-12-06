@@ -19,8 +19,10 @@
 #include <dcpp/web/modules/WebUserApi.h>
 
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/api/Serializer.h>
 #include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/SessionApi.h>
+#include <dcpp/web/modules/WebUserUtils.h>
 
 namespace dcpp {
 namespace web {
@@ -31,7 +33,8 @@ const char* const userNameParam = "username";
 
 }
 
-WebUserApi::WebUserApi(Session* s) : SubscribableApiModule(s, Access::ADMIN), um(s->getServer()->getUserManager()) {
+WebUserApi::WebUserApi(Session* s) : SubscribableApiModule(s, Access::ADMIN), um(s->getServer()->getUserManager()),
+	view("web_user_view", this, WebUserUtils::propertyHandler, [this] { return getUsers(); }) {
 	createSubscriptions({ "web_user_added", "web_user_updated", "web_user_removed" });
 
 	handler(Access::ADMIN, METHOD_GET, {}, &WebUserApi::handleGetUsers);
@@ -48,12 +51,12 @@ WebUserApi::~WebUserApi() {
 }
 
 int WebUserApi::handleGetUsers(ApiRequest& request) {
-	auto list = json::array();
-	for(const auto& u: um.getUsers()) {
-		list.push_back(SessionApi::serializeUser(u));
-	}
-	request.setResponseBody(list);
+	request.setResponseBody(Serializer::serializeItemList(WebUserUtils::propertyHandler, getUsers()));
 	return status::ok;
+}
+
+WebUserList WebUserApi::getUsers() const noexcept {
+	return um.getUsers();
 }
 
 WebUserPtr WebUserApi::parseUserNameParam(ApiRequest& request) {
@@ -173,14 +176,17 @@ int WebUserApi::handleRemoveUser(ApiRequest& request) {
 }
 
 void WebUserApi::on(WebUserManagerListener::UserAdded, const WebUserPtr& user) noexcept {
+	view.onItemAdded(user);
 	maybeSend("web_user_added", [&] { return SessionApi::serializeUser(user); });
 }
 
 void WebUserApi::on(WebUserManagerListener::UserUpdated, const WebUserPtr& user) noexcept {
+	view.onItemUpdated(user, toPropertyIdSet(WebUserUtils::properties));
 	maybeSend("web_user_updated", [&] { return SessionApi::serializeUser(user); });
 }
 
 void WebUserApi::on(WebUserManagerListener::UserRemoved, const WebUserPtr& user) noexcept {
+	view.onItemRemoved(user);
 	maybeSend("web_user_removed", [&] { return SessionApi::serializeUser(user); });
 }
 

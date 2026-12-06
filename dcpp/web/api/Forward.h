@@ -31,6 +31,7 @@ class ApiModule;
 class ApiRequest;
 class Session;
 class WebServerManager;
+class Timer;
 class WebSocketConnection;
 class WebUser;
 class WebUserManager;

@@ -146,6 +146,10 @@ int ApiModule::handleRequest(ApiRequest& request) {
 	return found->f(request);
 }
 
+std::shared_ptr<Timer> ApiModule::createTimer(std::function<void ()> callback, uint32_t intervalMs) {
+	return session->getServer()->createTimer(std::move(callback), intervalMs);
+}
+
 void ApiModule::addAsyncTask(std::function<void ()> task) {
 	const auto id = session->getId();
 	auto* server = session->getServer();

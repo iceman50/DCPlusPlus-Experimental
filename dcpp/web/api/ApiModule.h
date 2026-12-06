@@ -76,6 +76,17 @@ public:
 	Session* getSession() const noexcept { return session; }
 	std::vector<RequestHandler>& getRequestHandlers() noexcept { return requestHandlers; }
 
+	/** Add a handler that calls a function; for helpers that add routes to the module they work for. */
+	void addHandler(Access access, RequestMethod method, std::vector<Param> params, HandlerF f) {
+		requestHandlers.push_back({ access, method, std::move(params), std::move(f) });
+	}
+
+	/**
+	 * A timer for this module; its callback runs on a worker. The owner must stop it for good (stop(true))
+	 * before it is destroyed, which waits for a callback that is running.
+	 */
+	std::shared_ptr<Timer> createTimer(std::function<void ()> callback, uint32_t intervalMs);
+
 	/**
 	 * Run a function on a worker thread, as long as the session still exists when it runs. Use this
 	 * for work started from a core callback that should not run (or take locks) on that thread.

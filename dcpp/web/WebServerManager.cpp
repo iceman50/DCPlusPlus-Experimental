@@ -89,7 +89,8 @@ private:
 	WebServerManager& manager;
 };
 
-WebServerManager::WebServerManager() : userManager(this), server(*this), watcher(new SessionWatcher(*this)) {
+WebServerManager::WebServerManager() : userManager(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
+	watcher(new SessionWatcher(*this)) {
 	userManager.addListener(watcher.get());
 
 	const auto logF = [this](const std::string& message) { log(message, LogMessage::SEV_ERROR); };
@@ -196,6 +197,7 @@ bool WebServerManager::start() {
 	}
 
 	pool.start(static_cast<size_t>(settings.get(WebServerSettings::SERVER_THREADS).num()));
+	timers.start();
 
 	WebServer::Limits limits;
 	limits.pingIntervalMs = static_cast<uint32_t>(settings.get(WebServerSettings::PING_INTERVAL).num()) * 1000;
@@ -237,6 +239,7 @@ bool WebServerManager::start() {
 
 	if(!any) {
 		server.stop();
+		timers.stop();
 		pool.stop();
 		return false;
 	}
@@ -273,6 +276,7 @@ void WebServerManager::stop() {
 
 	// Connections end first: their threads are the ones that start work for the pool.
 	server.stop();
+	timers.stop();
 	pool.stop();
 	userManager.removeAllSessions();
 

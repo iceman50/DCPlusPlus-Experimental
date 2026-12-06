@@ -19,8 +19,10 @@
 #include <dcpp/web/modules/SessionApi.h>
 
 #include <dcpp/core/timer/TimerManager.h>
+#include <dcpp/web/api/Serializer.h>
 #include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/SystemApi.h>
+#include <dcpp/web/modules/WebUserUtils.h>
 #include <dcpp/util/Util.h>
 
 namespace dcpp {
@@ -191,12 +193,7 @@ int SessionApi::handleSocketConnect(RouterRequest& router) {
 }
 
 json SessionApi::serializeUser(const WebUserPtr& user) {
-	return {
-		{ "username", user->getUserName() },
-		{ "permissions", WebUser::permissionsToStringList(user->getPermissions()) },
-		{ "active_sessions", user->getActiveSessions() },
-		{ "last_login", user->getLastLogin() },
-	};
+	return Serializer::serializeItem(user, WebUserUtils::propertyHandler);
 }
 
 json SessionApi::serializeLoginInfo(const SessionPtr& session, const std::string& refreshToken) {

@@ -19,6 +19,7 @@
 #define DCPLUSPLUS_DCPP_WEB_WEB_USER_API_H
 
 #include <dcpp/web/api/ApiModule.h>
+#include <dcpp/web/api/ListViewController.h>
 #include <dcpp/web/api/WebUserManager.h>
 
 namespace dcpp {
@@ -37,6 +38,7 @@ private:
 	int handleUpdateUser(ApiRequest& request);
 	int handleRemoveUser(ApiRequest& request);
 
+	WebUserList getUsers() const noexcept;
 	WebUserPtr parseUserNameParam(ApiRequest& request);
 	static bool wouldLeaveNoAdmin(WebUserManager& um, const WebUserPtr& changed, bool stillAdmin);
 
@@ -45,6 +47,7 @@ private:
 	void on(WebUserManagerListener::UserRemoved, const WebUserPtr& user) noexcept override;
 
 	WebUserManager& um;
+	ListViewController<WebUserPtr> view;
 };
 
 }

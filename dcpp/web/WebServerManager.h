@@ -26,6 +26,7 @@
 #include <dcpp/web/api/WebUserManager.h>
 #include <dcpp/web/modules/EventLog.h>
 #include <dcpp/web/server/TaskPool.h>
+#include <dcpp/web/server/Timer.h>
 #include <dcpp/web/server/WebServer.h>
 #include <dcpp/web/server/WebTls.h>
 
@@ -98,6 +99,9 @@ public:
 	/** Run a function on a worker thread. */
 	bool addAsyncTask(std::function<void ()> task);
 
+	/** A timer whose callbacks run on the workers; start it with Timer::start. */
+	std::shared_ptr<Timer> createTimer(std::function<void ()> callback, uint32_t intervalMs) { return timers.create(std::move(callback), intervalMs); }
+
 	void log(const std::string& message, int severity) const;
 
 	/** Route a request to the session's modules. Never throws. */
@@ -144,6 +148,7 @@ private:
 	FileServer fileServer;
 	EventLog eventLog;
 	TaskPool pool;
+	TimerService timers;
 	WebServer server;
 	std::unique_ptr<SessionWatcher> watcher;
 

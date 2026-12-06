@@ -42,6 +42,8 @@ public:
 	explicit WebUser(const std::string& name, bool admin = false);
 
 	const std::string& getUserName() const noexcept { return userName; }
+	/** The id of the user in the API (list views use it). */
+	const std::string& getToken() const noexcept { return userName; }
 
 	time_t getLastLogin() const noexcept { return lastLogin; }
 	void setLastLogin(time_t t) noexcept { lastLogin = t; }

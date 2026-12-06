@@ -952,3 +952,135 @@ TEST_F(webapi, events_log_messages_counts_and_events) {
 	EXPECT_EQ(403, http(h, "POST", "/api/v1/events", json({ { "text", "x" }, { "severity", "info" } }).dump(), bearer(viewer)).status);
 	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/events", "", bearer(viewer)).status);
 }
+
+TEST_F(webapi, list_views_send_the_window_and_what_changes) {
+	addUser("bob", "bob-password", { "events_view" });
+	addUser("eve", "eve-password", { });
+	startServer();
+	WebClient c;
+	ASSERT_TRUE(c.open(port, false));
+	ASSERT_TRUE(c.upgrade("/api/v1/"));
+	wsSend(c, { { "method", "POST" }, { "path", "sessions/authorize" }, { "callback_id", 1 },
+		{ "data", { { "username", "admin" }, { "password", "secret-password" } } } });
+	ASSERT_EQ(200, wsRead(c)["code"]);
+
+	int id = 100;
+	// Requests answer in order, but an update can come in between: skip events when waiting for a reply.
+	std::vector<json> events;
+	auto call = [&](const string& method, const string& path, const json& data = json()) {
+		json m = { { "method", method }, { "path", path }, { "callback_id", ++id } };
+		if(!data.is_null()) {
+			m["data"] = data;
+		}
+		wsSend(c, m);
+		for(;;) {
+			auto reply = wsRead(c);
+			if(reply.contains("callback_id") && reply["callback_id"] == id) {
+				return reply;
+			}
+			if(reply.is_null()) {
+				return reply;
+			}
+			events.push_back(reply);
+		}
+	};
+	auto nextUpdate = [&]() {
+		if(!events.empty()) {
+			auto e = events.front();
+			events.erase(events.begin());
+			return e;
+		}
+		return wsRead(c);
+	};
+
+	auto sleepMs = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+	// Logging in changes the user (last login): do it before the view starts, so it doesn't show up as a change below.
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto admin = token();
+	WebClient h2;
+	ASSERT_TRUE(h2.open(port, false));
+	const auto other = token("bob", "bob-password");
+	sleepMs(300);
+	events.clear();
+
+	// Nothing is sent until the view is started.
+	EXPECT_EQ(204, call("POST", "web_users/web_user_view/settings", { { "range_start", 0 }, { "max_count", 2 },
+		{ "sort_property", "username" }, { "sort_ascending", true } })["code"]);
+	auto m = nextUpdate();
+	ASSERT_EQ("web_user_view_updated", m["event"]) << m.dump();
+	auto d = m["data"];
+	EXPECT_EQ(3, d["matching_items"]);
+	EXPECT_EQ(3, d["total_items"]);
+	EXPECT_EQ(0, d["range_start"]);
+	ASSERT_EQ(2u, d["items"].size());
+	EXPECT_EQ("admin", d["items"][0]["id"]);
+	EXPECT_EQ("admin", d["items"][0]["properties"]["username"]);
+	EXPECT_TRUE(d["items"][0]["properties"]["permissions"].is_array());
+	EXPECT_EQ("bob", d["items"][1]["id"]);
+	EXPECT_EQ("events_view", d["items"][1]["properties"]["permissions"][0]);
+
+	// A new user sorts to the top: it is sent in full, admin is already in the window (id only), bob falls out.
+	ASSERT_EQ(200, http(h, "POST", "/api/v1/web_users", json({ { "username", "aaa" }, { "password", "aaa-password" } }).dump(), bearer(admin)).status);
+	m = nextUpdate();
+	ASSERT_EQ("web_user_view_updated", m["event"]) << m.dump();
+	d = m["data"];
+	EXPECT_EQ(4, d["matching_items"]);
+	EXPECT_EQ(4, d["total_items"]);
+	ASSERT_EQ(2u, d["items"].size());
+	EXPECT_EQ("aaa", d["items"][0]["id"]);
+	EXPECT_TRUE(d["items"][0].contains("properties"));
+	EXPECT_EQ("admin", d["items"][1]["id"]);
+	EXPECT_FALSE(d["items"][1].contains("properties")) << "an item that was in the window already is sent without properties";
+
+	// Reading items directly.
+	auto items = call("GET", "web_users/web_user_view/items/0/10");
+	ASSERT_EQ(200, items["code"]);
+	ASSERT_EQ(4u, items["data"].size());
+	EXPECT_EQ("aaa", items["data"][0]["id"]);
+	EXPECT_EQ("eve", items["data"][3]["username"]);
+	EXPECT_EQ(400, call("GET", "web_users/web_user_view/items/9/10")["code"]);
+	EXPECT_EQ(400, call("GET", "web_users/web_user_view/items/2/2")["code"]);
+
+	// A filter narrows the list, and the window goes back to the start.
+	auto f = call("POST", "web_users/web_user_view/filter", { { "property", "username" }, { "pattern", "b" }, { "method", 0 } });
+	ASSERT_EQ(200, f["code"]);
+	const int filterId = f["data"]["id"];
+	m = nextUpdate();
+	ASSERT_EQ("web_user_view_updated", m["event"]) << m.dump();
+	d = m["data"];
+	EXPECT_EQ(1, d["matching_items"]);
+	EXPECT_FALSE(d.contains("total_items")) << "the total didn't change, so it isn't sent again";
+	ASSERT_EQ(1u, d["items"].size());
+	EXPECT_EQ("bob", d["items"][0]["id"]);
+
+	// A change to an item changes whether it matches.
+	ASSERT_EQ(200, http(h2, "POST", "/api/v1/web_users", json({ { "username", "bobby" }, { "password", "bobby-password" } }).dump(), bearer(admin)).status);
+	m = nextUpdate();
+	ASSERT_EQ("web_user_view_updated", m["event"]) << m.dump();
+	EXPECT_EQ(2, m["data"]["matching_items"]);
+
+	// Bad requests.
+	auto bad = call("POST", "web_users/web_user_view/filter", { { "property", "username" }, { "pattern", "([" }, { "method", 1 } });
+	EXPECT_EQ(422, bad["code"]);
+	EXPECT_EQ("pattern", bad["error"]["field"]);
+	EXPECT_EQ(422, call("POST", "web_users/web_user_view/settings", { { "sort_property", "no_such_property" } })["code"]);
+	EXPECT_EQ(422, call("POST", "web_users/web_user_view/settings", { { "range_start", -1 } })["code"]);
+	EXPECT_EQ(400, call("PUT", "web_users/web_user_view/filter/99999", { { "property", "username" }, { "pattern", "x" } })["code"]);
+
+	EXPECT_EQ(204, call("DELETE", "web_users/web_user_view/filter/" + std::to_string(filterId))["code"]);
+	m = nextUpdate();
+	ASSERT_EQ("web_user_view_updated", m["event"]) << m.dump();
+	EXPECT_EQ(5, m["data"]["matching_items"]);
+	EXPECT_EQ(400, call("DELETE", "web_users/web_user_view/filter/" + std::to_string(filterId))["code"]);
+
+	// Stopping the view stops the updates.
+	EXPECT_EQ(204, call("DELETE", "web_users/web_user_view")["code"]);
+	EXPECT_EQ(400, call("DELETE", "web_users/web_user_view")["code"]);
+	events.clear();
+	ASSERT_EQ(200, http(h2, "POST", "/api/v1/web_users", json({ { "username", "late" }, { "password", "late-password" } }).dump(), bearer(admin)).status);
+	EXPECT_TRUE(wsRead(c, 600).is_null()) << "no update after the view was stopped";
+
+	// Without the permission the view isn't there at all.
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/web_users/web_user_view/settings", "{}", bearer(other)).status);
+}
