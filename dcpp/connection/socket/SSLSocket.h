@@ -51,6 +51,9 @@ public:
 	SSLSocket(CryptoManager::SSLContext context, bool allowUntrusted, const string& expKP, const string& hostName_);
 	/** HTTP uses system trust and hostname verification; other contexts are unverified. */
 	SSLSocket(CryptoManager::SSLContext context, const string& hostName_);
+	/** The accepting side only, with a context the caller owns and keeps alive for as long as the socket exists:
+	the built-in web server's certificate, which must not be the hub identity. No client certificate is asked for. */
+	explicit SSLSocket(SSL_CTX* serverContext);
 
 	virtual ~SSLSocket() { verifyData.reset(); }
 

@@ -73,6 +73,9 @@ SSLSocket::SSLSocket(CryptoManager::SSLContext context, const string& hostName_)
 	ctx = http ? CryptoManager::getHttpContext() : CryptoManager::getInstance()->getSSLContext(context);
 }
 
+SSLSocket::SSLSocket(SSL_CTX* serverContext) : Socket(TYPE_TCP), ctx(serverContext), ssl(NULL), verifyData(nullptr) {
+}
+
 void SSLSocket::connect(const string& aIp, const string& aPort) {
 	Socket::connect(aIp, aPort);
 
