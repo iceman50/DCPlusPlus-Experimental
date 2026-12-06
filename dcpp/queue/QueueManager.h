@@ -282,6 +282,9 @@ private:
 	friend class QueueLoader;
 	friend class Singleton<QueueManager>;
 
+	/** Recognizes a new source that is the same person as an existing one (SKIP_CLONE_SOURCES). */
+	class CloneProbe;
+
 	QueueManager();
 	virtual ~QueueManager();
 
@@ -303,8 +306,9 @@ private:
 	StringList protectedFileLists;
 	/** Sanity check for the target filename */
 	static string checkTarget(const string& aTarget, bool checkExsistence);
-	/** Add a source to an existing queue item */
-	bool addSource(QueueItem* qi, const HintedUser& aUser, Flags::MaskType addBad);
+	/** Add a source to an existing queue item. Throws if the item already has the user, or, when a
+	clone probe is given, a source that looks like the same person. */
+	bool addSource(QueueItem* qi, const HintedUser& aUser, Flags::MaskType addBad, CloneProbe* clones = nullptr);
 	void addFile(const string& target, int64_t size, const TTHValue& root,
 		const HintedUser& user, int flags, bool addBad);
 

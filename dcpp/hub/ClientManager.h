@@ -28,6 +28,7 @@
 #include <dcpp/connection/ConnectionType.h>
 #include <dcpp/user/HintedUser.h>
 #include <dcpp/user/OnlineUser.h>
+#include <dcpp/user/UserFingerprint.h>
 #include <dcpp/core/Singleton.h>
 #include <dcpp/connection/socket/Socket.h>
 #include <dcpp/core/timer/TimerManager.h>
@@ -72,6 +73,9 @@ public:
 	vector<Identity> getIdentities(const UserPtr &u) const;
 
 	string getNick(const HintedUser& user) const;
+	/** The address, nick and share size of an online user, for recognizing one person behind several
+	sources; known is false when the user is offline. Takes only this manager's lock. */
+	UserFingerprint getFingerprint(const HintedUser& user) const;
 	string getHubName(const HintedUser& user) const;
 
 	string getField(const CID& cid, const string& hintUrl, const char* field) const;

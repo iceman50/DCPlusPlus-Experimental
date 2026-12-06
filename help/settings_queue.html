@@ -120,6 +120,15 @@ exist in your queue by blocking the addition of the same file to a different pla
 by TTH and not by the name or the size of the file. Even though the addition is blocked the possible new sources will still 
 be aquired and added to the existing file in the queue. If the file already exists in the queue and no new sources found either
 then a &quot;File is already in the queue&quot; message will be shown.</dd>
+  <dt>Skip sources that look like the same user as an existing source</dt>
+  <dd cshelp="IDH_SETTINGS_QUEUE_SKIP_CLONE_SOURCES">One person can show up as several users: on NMDC hubs the same person on two hubs is a different
+user on each hub, and clones often use the same nick with a different suffix. Downloading the same file from all of them
+only splits the same connection and slots. When this option is enabled, a new source for a queue item is skipped if one of the
+item's current sources has the same IP address and either a nick that contains the other nick (at least three characters) or exactly the same,
+non-zero share size. Only users who are online at that moment can be compared, and the hub must tell
+DC++ their IP address, otherwise nothing is skipped. Sources that are already in the queue, sources that are
+loaded when DC++ starts and sources you re-add by hand are never removed or blocked. File lists and files opened for viewing are not affected.
+This option is off by default, because users who share one IP address (a household, a company or a VPN) could be taken for the same person.</dd>
   <dt id="keepfinished">Keep finished files in the queue</dt>
   <dd cshelp="IDH_SETTINGS_QUEUE_KEEP_FINISHED_FILES">Enable this option if you want to keep downloaded files and folders
 in the download queue after they have been finished. After downloaded the queue items will have 'Finished' status and you

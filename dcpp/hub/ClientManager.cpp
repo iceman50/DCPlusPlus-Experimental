@@ -169,6 +169,28 @@ string ClientManager::getNick(const HintedUser& user) const {
 	return ou ? ou->getIdentity().getNick() : getOfflineNick(user.user->getCID());
 }
 
+UserFingerprint ClientManager::getFingerprint(const HintedUser& user) const {
+	UserFingerprint ret;
+	if(!user.user) {
+		return ret;
+	}
+	{
+		Lock l(cs);
+		auto ou = findOnlineUser(user);
+		if(!ou) {
+			return ret;
+		}
+		const auto& identity = ou->getIdentity();
+		ret.ip4 = identity.getIp4();
+		ret.ip6 = identity.getIp6();
+		ret.nick = identity.getNick();
+		ret.share = identity.getBytesShared();
+		ret.known = true;
+	}
+	ret.nick = Text::toLower(ret.nick);
+	return ret;
+}
+
 string ClientManager::getHubName(const HintedUser& user) const {
 	Lock l(cs);
 	auto ou = user.hint.empty() ? findOnlineUser(user) : findOnlineUserHint(user);

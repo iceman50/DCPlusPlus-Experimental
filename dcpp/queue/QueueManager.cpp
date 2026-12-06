@@ -601,6 +601,71 @@ void QueueManager::addMagnet(const string& target, int64_t size, const TTHValue&
 		SearchManager::TYPE_TTH, SearchManager::SIZE_DONTCARE, "magnet");
 }
 
+/**
+ * Decides whether a user about to become a source of a queue item is the same person as one of the
+ * item's current sources (same address and a related nick or the same share size, see UserFingerprint).
+ * One probe serves a whole operation: the new user is resolved once and the answer for every existing
+ * source is remembered, so matching a file list against a queue of a million items looks each source
+ * up once instead of once per item. Never keep one past the operation, the hubs' data moves on.
+ */
+class QueueManager::CloneProbe {
+public:
+	/** Free when the setting is off or no user is given. */
+	explicit CloneProbe(const HintedUser& aUser) {
+		if(aUser.user && SETTING(SKIP_CLONE_SOURCES)) {
+			fingerprint = ClientManager::getInstance()->getFingerprint(aUser);
+		}
+	}
+
+	/** Nothing can be a clone of a user who is offline or whose hub gave no address. */
+	bool active() const { return fingerprint.hasAddress(); }
+
+	/**
+	 * Whether a new source of this item should be skipped because one of its current sources looks like
+	 * the probed user. Only a real download can have clones: a list or a viewed file asks for that user.
+	 */
+	bool skips(const QueueItem* qi) {
+		if(qi->getSources().empty() || qi->isAnySet(QueueItem::FLAG_USER_LIST | QueueItem::FLAG_CLIENT_VIEW)) {
+			return false;
+		}
+		for(const auto& source: qi->getSources()) {
+			if(isClone(source.getUser())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+private:
+	static const size_t MAX_CACHED = 4096;
+
+	struct Answer {
+		string hint;
+		bool clone;
+	};
+
+	bool isClone(const HintedUser& source) {
+		if(cached >= MAX_CACHED) {
+			answers.clear();
+			cached = 0;
+		}
+		auto& known = answers[source.user->getCID()];
+		for(const auto& answer: known) {
+			if(answer.hint == source.hint) {
+				return answer.clone;
+			}
+		}
+		const bool clone = fingerprint.isClone(ClientManager::getInstance()->getFingerprint(source));
+		known.push_back({ source.hint, clone });
+		++cached;
+		return clone;
+	}
+
+	UserFingerprint fingerprint;
+	unordered_map<CID, vector<Answer>> answers;
+	size_t cached = 0;
+};
+
 void QueueManager::addFile(const string& aTarget, int64_t aSize, const TTHValue& root, const HintedUser& aUser,
 	int aFlags, bool addBad)
 {
@@ -642,6 +707,9 @@ void QueueManager::addFile(const string& aTarget, int64_t aSize, const TTHValue&
 		return;
 	}
 
+	// Lists and viewed files are explicit requests for that very user, never filtered.
+	CloneProbe clones((aFlags & (QueueItem::FLAG_USER_LIST | QueueItem::FLAG_CLIENT_VIEW)) ? HintedUser() : aUser);
+
 	{
 		Lock l(cs);
 
@@ -656,7 +724,7 @@ void QueueManager::addFile(const string& aTarget, int64_t aSize, const TTHValue&
 				for(auto& i: ql) {
 					if(aUser.user && !i->isSource(aUser)) {
 						try {
-							wantConnection = addSource(i, aUser, addBad ? QueueItem::Source::FLAG_MASK : 0);
+							wantConnection = addSource(i, aUser, addBad ? QueueItem::Source::FLAG_MASK : 0, clones.active() ? &clones : nullptr);
 							sourceAdded = true;
 						} catch(...) { }
 					}
@@ -714,7 +782,7 @@ void QueueManager::addFile(const string& aTarget, int64_t aSize, const TTHValue&
 			}
 		}
 
-		if(aUser.user) wantConnection = addSource(q, aUser, addBad ? QueueItem::Source::FLAG_MASK : 0);
+		if(aUser.user) wantConnection = addSource(q, aUser, addBad ? QueueItem::Source::FLAG_MASK : 0, clones.active() ? &clones : nullptr);
 		else setDirty();
 	}
 
@@ -779,7 +847,7 @@ string QueueManager::checkTarget(const string& aTarget, bool checkExistence) {
 }
 
 /** Add a source to an existing queue item */
-bool QueueManager::addSource(QueueItem* qi, const HintedUser& aUser, Flags::MaskType addBad) {
+bool QueueManager::addSource(QueueItem* qi, const HintedUser& aUser, Flags::MaskType addBad, CloneProbe* clones) {
 	bool wantConnection = (qi->getPriority() != QueueItem::PAUSED) && !userQueue.getRunning(aUser);
 
 	if(qi->isSource(aUser)) {
@@ -801,6 +869,11 @@ bool QueueManager::addSource(QueueItem* qi, const HintedUser& aUser, Flags::Mask
 
 	if(qi->isBadSourceExcept(aUser, addBad)) {
 		throw QueueException(str(F_("Duplicate source: %1%") % Util::getFileName(qi->getTarget())));
+	}
+
+	if(clones && clones->skips(qi)) {
+		throw QueueException(str(F_("Skipping a source that looks like the same user as an existing source: %1%") %
+			Util::getFileName(qi->getTarget())));
 	}
 
 	qi->addSource(aUser);
@@ -893,6 +966,8 @@ void buildMap(const DirectoryListing::Directory* dir, TTHMap& tthMap) {
 
 int QueueManager::matchListing(const DirectoryListing& dl) noexcept {
 	int matches = 0;
+	CloneProbe clones(dl.getUser());
+	auto probe = clones.active() ? &clones : nullptr;
 
 	{
 		Lock l(cs);
@@ -908,6 +983,10 @@ int QueueManager::matchListing(const DirectoryListing& dl) noexcept {
 				continue;
 			auto j = tthMap.find(qi->getTTH());
 			if(j != tthMap.end() && j->second == qi->getSize()) {
+				// The user's clone is already a source: this list gives the item nothing, and it must not
+				// start a connection to the clone either. (Skipping here saves a throw per item.)
+				if(probe && probe->skips(qi))
+					continue;
 				try {
 					addSource(qi, dl.getUser(), QueueItem::Source::FLAG_FILE_NOT_AVAILABLE);
 				} catch(...) {
@@ -1906,8 +1985,10 @@ void QueueManager::on(SearchManagerListener::SR, const SearchResultPtr& sr) noex
 			// Size compare to avoid popular spoof
 			if(qi->getSize() == sr->getSize() && !qi->isSource(sr->getUser()) && !qi->isBadSource(sr->getUser())) {
 				try {
-					if(!SETTING(AUTO_SEARCH_AUTO_MATCH))
-						wantConnection = addSource(qi, sr->getUser(), 0);
+					if(!SETTING(AUTO_SEARCH_AUTO_MATCH)) {
+						CloneProbe clones(sr->getUser());
+						wantConnection = addSource(qi, sr->getUser(), 0, clones.active() ? &clones : nullptr);
+					}
 					added = true;
 				} catch(const Exception&) {
 					// ...
