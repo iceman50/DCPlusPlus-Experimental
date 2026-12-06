@@ -191,6 +191,11 @@ public:
 	/** Send a private message to a user of the hub. @throws std::runtime_error with the reason */
 	void sendPrivateMessage(const std::string& cid, const std::string& hubUrl, const std::string& text, bool thirdPerson);
 
+	/** A user as a chat message shows it: the hub's entry for them, or a bare one when they aren't in the list. */
+	static json serializeUserForChat(const HubEntry::Ptr& hub, const UserPtr& user, const std::string& fallbackNick);
+	/** The text of a chat message without the "<nick> " (or "* nick ") the core puts in front of it. */
+	static std::string messageBody(const ChatMessage& message);
+
 private:
 	// ClientManagerListener
 	void on(ClientManagerListener::ClientCreated, Client* c) noexcept override;
@@ -222,8 +227,6 @@ private:
 	void clearUsers(const HubEntry::Ptr& hub);
 	void upsertUser(const HubEntry::Ptr& hub, const OnlineUser& user);
 	ChatEntryPtr status(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity, const std::string& type, const std::string& label);
-	json serializeUserForChat(const HubEntry::Ptr& hub, const UserPtr& user, const std::string& fallbackNick) const;
-
 	WebServerManager* const server;
 	std::atomic<bool> running { false };
 

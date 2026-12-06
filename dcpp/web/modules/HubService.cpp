@@ -41,14 +41,6 @@ struct ApiCreationScope {
 	~ApiCreationScope() { creatingForApi = false; }
 };
 
-/** The text of a chat message without the "<nick> " (or "* nick ") the core puts in front of it. */
-std::string messageBody(const ChatMessage& m) {
-	const auto name = Text::toDisplayName(m.nick);
-	const auto prefix = m.thirdPerson ? "* " + name + " " : "<" + name + "> ";
-	const auto pos = m.message.find(prefix);
-	return pos == std::string::npos ? m.message : m.message.substr(pos + prefix.size());
-}
-
 }
 
 // ---- HubEntry ------------------------------------------------------------------------------------
@@ -367,7 +359,14 @@ ChatEntryPtr HubService::addStatus(const HubEntry::Ptr& hub, const std::string& 
 	return status(hub, text, severity, type, label);
 }
 
-json HubService::serializeUserForChat(const HubEntry::Ptr& hub, const UserPtr& user, const std::string& fallbackNick) const {
+std::string HubService::messageBody(const ChatMessage& m) {
+	const auto name = Text::toDisplayName(m.nick);
+	const auto prefix = m.thirdPerson ? "* " + name + " " : "<" + name + "> ";
+	const auto pos = m.message.find(prefix);
+	return pos == std::string::npos ? m.message : m.message.substr(pos + prefix.size());
+}
+
+json HubService::serializeUserForChat(const HubEntry::Ptr& hub, const UserPtr& user, const std::string& fallbackNick) {
 	if(user) {
 		if(auto u = hub->findUserByCid(user->getCID().toBase32())) {
 			return u->serialize();

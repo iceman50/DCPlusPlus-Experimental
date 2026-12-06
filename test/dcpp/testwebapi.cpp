@@ -1428,3 +1428,89 @@ TEST_F(webhubs, a_hub_a_window_owns_can_be_chatted_in_but_not_closed) {
 	ASSERT_FALSE(ev.is_null());
 	EXPECT_EQ(404, s.call("GET", path)["code"]);
 }
+
+TEST_F(webhubs, private_chats_start_with_a_message_and_can_be_opened_and_closed) {
+	addUser("viewer", "viewer-password", { "private_chat_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "private_chat_created", "private_chat_removed", "private_chat_message", "private_chat_updated" }) {
+		ASSERT_EQ(204, s.call("POST", string("private_chat/listeners/") + name)["code"]);
+	}
+
+	EXPECT_TRUE(s.call("GET", "private_chat")["data"].empty());
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->emulateCommand("$To: me From: alice $<alice> psst http://example.com/");
+
+	auto created = s.event("private_chat_created");
+	ASSERT_FALSE(created.is_null());
+	const string cid = created["data"]["id"];
+	EXPECT_EQ(cid, created["data"]["user"]["cid"]);
+	EXPECT_EQ("alice", created["data"]["user"]["nicks"]);
+	EXPECT_EQ("dchub://127.0.0.1:1", created["data"]["user"]["hub_url"]);
+	EXPECT_EQ("disconnected", created["data"]["ccpm_state"]["id"]);
+
+	auto msg = s.event("private_chat_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ(cid, msg["id"]);
+	EXPECT_EQ("psst http://example.com/", msg["data"]["text"]);
+	EXPECT_EQ("alice", msg["data"]["from"]["nick"]);
+	EXPECT_EQ("alice", msg["data"]["reply_to"]["nick"]);
+	EXPECT_TRUE(msg["data"].contains("to"));
+	ASSERT_EQ(1u, msg["data"]["highlights"].size());
+	EXPECT_EQ("http://example.com/", msg["data"]["highlights"][0]["text"]);
+
+	const string path = "private_chat/" + cid;
+	auto list = s.call("GET", "private_chat");
+	ASSERT_EQ(1u, list["data"].size());
+	EXPECT_EQ(cid, list["data"][0]["id"]);
+	EXPECT_EQ(200, s.call("GET", path)["code"]);
+	EXPECT_EQ(404, s.call("GET", "private_chat/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")["code"]);
+
+	// Unread until marked read.
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["message_counts"]["unread"]["user"].get<int>() == 1; }));
+	auto messages = s.call("GET", path + "/messages/20");
+	ASSERT_EQ(200, messages["code"]);
+	ASSERT_EQ(1u, messages["data"].size());
+	EXPECT_TRUE(messages["data"][0].contains("chat_message"));
+	EXPECT_EQ(204, s.call("POST", path + "/messages/read")["code"]);
+	EXPECT_EQ(0, s.call("GET", path)["data"]["message_counts"]["unread"]["user"]);
+
+	// Opening a chat that exists is a conflict; one that doesn't is made.
+	EXPECT_EQ(409, s.call("POST", "private_chat", { { "user", { { "cid", cid }, { "hub_url", "dchub://127.0.0.1:1" } } } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "private_chat", { { "user", { { "cid", "nonsense" } } } })["code"]);
+	EXPECT_EQ(404, s.call("POST", "private_chat", { { "user", { { "cid", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" } } } })["code"]);
+
+	// Sending needs a connected hub.
+	auto sent = s.call("POST", path + "/chat_message", { { "text", "hello" } });
+	EXPECT_EQ(500, sent["code"]);
+	auto sentTop = s.call("POST", "private_chat/chat_message", { { "user", { { "cid", cid }, { "hub_url", "dchub://127.0.0.1:1" } } }, { "text", "hello" } });
+	EXPECT_EQ(500, sentTop["code"]);
+	EXPECT_EQ(501, s.call("POST", path + "/ccpm")["code"]);
+	EXPECT_EQ(204, s.call("POST", path + "/typing")["code"]);
+
+	// The chat follows its user going away and coming back.
+	client->emulateCommand("$Quit alice");
+	auto updated = s.event("private_chat_updated");
+	ASSERT_FALSE(updated.is_null());
+	EXPECT_EQ(cid, updated["id"]);
+	EXPECT_TRUE(updated["data"].contains("user") || updated["data"].contains("message_counts"));
+
+	// A viewer can read the chat but not close it.
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/" + path + "/chat_message", json({ { "text", "x" } }).dump(), bearer(viewer)).status);
+
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	auto removed = s.event("private_chat_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(cid, removed["data"]["id"]);
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+	ClientManager::getInstance()->putClient(client);
+}

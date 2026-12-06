@@ -90,7 +90,7 @@ private:
 	WebServerManager& manager;
 };
 
-WebServerManager::WebServerManager() : userManager(this), hubService(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
+WebServerManager::WebServerManager() : userManager(this), hubService(this), privateChats(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
 	watcher(new SessionWatcher(*this)) {
 	userManager.addListener(watcher.get());
 
@@ -287,6 +287,7 @@ bool WebServerManager::start() {
 	running = true;
 	eventLog.start();
 	hubService.start();
+	privateChats.start();
 	{
 		std::string where;
 		if(!getPlainPort().empty()) {
@@ -328,6 +329,7 @@ void WebServerManager::stop() {
 	save();
 	log("Web server stopped", LogMessage::SEV_INFO);
 	eventLog.stop();
+	privateChats.stop();
 	hubService.stop();
 }
 
