@@ -47,6 +47,8 @@
 #include <dcpp/plugins/PluginManager.h>
 #include <dcpp/user/UserMatchManager.h>
 #include <dcpp/recents/WindowManager.h>
+#include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/modules/Modules.h>
 #include <cmath>
 
 extern "C" int _nl_msg_cat_cntr;
@@ -97,6 +99,13 @@ void startup() {
 	WindowManager::newInstance();
 	PluginManager::newInstance();
 	PluginApiImpl::init();
+
+	// Created here, started in load() once the settings are known. Nothing listens until then.
+	web::WebServerManager::newInstance();
+	auto* webServer = web::WebServerManager::getInstance();
+	webServer->setConfigDir(Util::getPath(Util::PATH_USER_CONFIG));
+	webServer->setResourcePath(Util::getPath(Util::PATH_RESOURCES) + "web-resources" + PATH_SEPARATOR);
+	web::registerModules(*webServer);
 }
 
 void load(function<void (const string&)> stepF, function<void (float)> progressF) {
@@ -169,9 +178,19 @@ void load(function<void (const string&)> stepF, function<void (float)> progressF
 		completeStage();
 	}
 	MessageOutboxManager::getInstance()->start();
+
+	auto* webServer = web::WebServerManager::getInstance();
+	webServer->load();
+	if(SETTING(WEB_SERVER_ENABLED)) {
+		webServer->start();
+	}
 }
 
 void shutdown() {
+	// First: no request may reach a manager that is being torn down.
+	web::WebServerManager::getInstance()->stop();
+	web::WebServerManager::getInstance()->save();
+	web::WebServerManager::deleteInstance();
 	MessageOutboxManager::deleteInstance();
 	DirectTransferManager::getInstance()->shutdown();
 	PluginManager::getInstance()->unloadPlugins();

@@ -183,6 +183,7 @@ const string SettingsManager::settingTags[] =
 	"LogHashedFiles", "LockOnMinimize", "LockOnStartup", "LockPasswordToExit",
 	"AllowPrivatePeers",
 	"SkipCloneSources",
+	"WebServerEnabled",
 	"SENTRY",
 	// Int64
 	"TotalUpload", "TotalDownload", "SharingSkiplistMinSize", "SharingSkiplistMaxSize", "GeoIPLastSuccess", "GeoIPLastAttempt",
@@ -337,6 +338,7 @@ SettingsManager::SettingsManager() {
 	// Hubs on a public address may not send peers to private LAN addresses unless allowed.
 	setDefault(ALLOW_PRIVATE_PEERS, false);
 	setDefault(SKIP_CLONE_SOURCES, false);
+	setDefault(WEB_SERVER_ENABLED, false);
 	setDefault(ENABLE_RTF_TEMP_SHARES, true);
 	setDefault(RTF_DROPPED_IMAGES_INLINE, true);
 	setDefault(LOG_DIRECTORY, Util::getPath(Util::PATH_USER_LOCAL) + "Logs" PATH_SEPARATOR_STR);

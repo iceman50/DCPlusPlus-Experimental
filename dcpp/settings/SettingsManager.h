@@ -217,6 +217,8 @@ public:
 		ALLOW_PRIVATE_PEERS,
 		/** Don't add a queue source that looks like the same person as one the item already has. */
 		SKIP_CLONE_SOURCES,
+		/** Run the web API server (needs a web user; see the web/ folder). */
+		WEB_SERVER_ENABLED,
 		BOOL_LAST };
 
 	enum Int64Setting { INT64_FIRST = BOOL_LAST + 1,
