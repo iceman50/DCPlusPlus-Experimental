@@ -246,6 +246,7 @@ bool WebServerManager::start() {
 	}
 
 	running = true;
+	eventLog.start();
 	{
 		std::string where;
 		if(!getPlainPort().empty()) {
@@ -285,6 +286,7 @@ void WebServerManager::stop() {
 
 	save();
 	log("Web server stopped", LogMessage::SEV_INFO);
+	eventLog.stop();
 }
 
 // ---- Periodic work -------------------------------------------------------------------------------

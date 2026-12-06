@@ -876,3 +876,79 @@ TEST_F(webapi, restart_keeps_working_and_stop_ends_sessions) {
 }
 
 #endif
+
+TEST_F(webapi, events_log_messages_counts_and_events) {
+	addUser("viewer", "viewer-password", { "events_view" });
+	startServer();
+	WebClient c;
+	ASSERT_TRUE(c.open(port, false));
+	ASSERT_TRUE(c.upgrade("/api/v1/"));
+	wsSend(c, { { "method", "POST" }, { "path", "sessions/authorize" }, { "callback_id", 1 },
+		{ "data", { { "username", "admin" }, { "password", "secret-password" } } } });
+	ASSERT_EQ(200, wsRead(c)["code"]);
+
+	auto call = [&](const string& method, const string& path, const json& data = json()) {
+		static int id = 100;
+		json m = { { "method", method }, { "path", path }, { "callback_id", ++id } };
+		if(!data.is_null()) {
+			m["data"] = data;
+		}
+		wsSend(c, m);
+		auto reply = wsRead(c);
+		EXPECT_EQ(id, reply["callback_id"]);
+		return reply;
+	};
+
+	EXPECT_EQ(204, call("POST", "events/listeners/event_message")["code"]);
+	EXPECT_EQ(204, call("POST", "events/listeners/event_counts")["code"]);
+
+	// Everything logged before the server started is there already, as read.
+	auto counts = call("GET", "events/counts");
+	ASSERT_EQ(200, counts["code"]);
+	EXPECT_EQ(0, counts["data"]["unread"]["warning"]);
+
+	// A message posted over the API comes back as an event, labeled with the poster.
+	EXPECT_EQ(204, call("POST", "events", { { "text", "something happened" }, { "severity", "warning" } })["code"]);
+	json message, countEvent;
+	for(int i = 0; i < 2; ++i) {
+		auto m = wsRead(c);
+		if(m["event"] == "event_message") message = m["data"]; else if(m["event"] == "event_counts") countEvent = m["data"];
+	}
+	EXPECT_EQ("something happened", message["text"]);
+	EXPECT_EQ("warning", message["severity"]);
+	EXPECT_EQ("admin", message["label"]);
+	EXPECT_FALSE(message["is_read"].get<bool>());
+	EXPECT_EQ(1, countEvent["unread"]["warning"]);
+
+	auto list = call("GET", "events/50");
+	ASSERT_EQ(200, list["code"]);
+	ASSERT_TRUE(list["data"].is_array());
+	ASSERT_FALSE(list["data"].empty());
+	EXPECT_EQ("something happened", list["data"].back()["text"]);
+	// A range that doesn't fit an int is clamped, not wrapped.
+	EXPECT_EQ(200, call("GET", "events/99999999999999999999")["code"]);
+
+	// Bad input: unknown severity, missing text.
+	auto bad = call("POST", "events", { { "text", "x" }, { "severity", "loud" } });
+	EXPECT_EQ(422, bad["code"]);
+	EXPECT_EQ("severity", bad["error"]["field"]);
+	EXPECT_EQ(422, call("POST", "events", { { "severity", "info" } })["code"]);
+
+	// Marking as read and clearing change the counts.
+	EXPECT_EQ(204, call("POST", "events/read")["code"]);
+	auto m = wsRead(c);
+	EXPECT_EQ("event_counts", m["event"]);
+	EXPECT_EQ(0, m["data"]["unread"]["warning"]);
+	EXPECT_EQ(204, call("DELETE", "events")["code"]);
+	m = wsRead(c);
+	EXPECT_EQ("event_counts", m["event"]);
+	EXPECT_EQ(0, m["data"]["total"]);
+
+	// A user who may only view can't post or clear.
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/events/counts", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/events", json({ { "text", "x" }, { "severity", "info" } }).dump(), bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/events", "", bearer(viewer)).status);
+}

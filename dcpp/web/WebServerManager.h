@@ -24,6 +24,7 @@
 #include <dcpp/web/WebServerSettings.h>
 #include <dcpp/web/api/ApiModule.h>
 #include <dcpp/web/api/WebUserManager.h>
+#include <dcpp/web/modules/EventLog.h>
 #include <dcpp/web/server/TaskPool.h>
 #include <dcpp/web/server/WebServer.h>
 #include <dcpp/web/server/WebTls.h>
@@ -83,6 +84,7 @@ public:
 	WebServerSettings& getSettings() noexcept { return settings; }
 	WebServer& getServer() noexcept { return server; }
 	FileServer& getFileServer() noexcept { return fileServer; }
+	EventLog& getEventLog() noexcept { return eventLog; }
 
 	/** The ports that were actually bound ("" when not listening). */
 	std::string getPlainPort() const;
@@ -140,6 +142,7 @@ private:
 	WebServerSettings settings;
 	WebUserManager userManager;
 	FileServer fileServer;
+	EventLog eventLog;
 	TaskPool pool;
 	WebServer server;
 	std::unique_ptr<SessionWatcher> watcher;

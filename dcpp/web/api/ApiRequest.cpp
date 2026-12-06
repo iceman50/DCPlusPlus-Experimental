@@ -20,7 +20,9 @@
 
 #include <dcpp/web/server/HttpMessage.h>
 
+#include <algorithm>
 #include <cstdlib>
+#include <limits>
 
 namespace dcpp {
 namespace web {
@@ -115,7 +117,9 @@ size_t ApiRequest::getTokenParam(const std::string& name) const {
 }
 
 int ApiRequest::getRangeParam(const std::string& name) const {
-	return std::atoi(namedParameters.at(name).c_str());
+	// Up to 20 digits pass the parameter check: don't let a long one overflow.
+	const auto value = std::strtoll(namedParameters.at(name).c_str(), nullptr, 10);
+	return static_cast<int>(std::min<long long>(value, std::numeric_limits<int>::max()));
 }
 
 int64_t ApiRequest::getSizeParam(const std::string& name) const {
