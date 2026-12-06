@@ -34,6 +34,10 @@ public:
 	typedef X<3> ClientConnected;
 	typedef X<4> ClientUpdated;
 	typedef X<5> ClientDisconnected;
+	/** A hub object was created (it has not started connecting yet). */
+	typedef X<6> ClientCreated;
+	/** A hub object is about to be destroyed; unlike ClientDisconnected this is sent once, at the end. */
+	typedef X<7> ClientRemoved;
 
 	/** User online in at least one hub */
 	virtual void on(UserConnected, const UserPtr&) noexcept { }
@@ -43,6 +47,8 @@ public:
 	virtual void on(ClientConnected, Client*) noexcept { }
 	virtual void on(ClientUpdated, Client*) noexcept { }
 	virtual void on(ClientDisconnected, Client*) noexcept { }
+	virtual void on(ClientCreated, Client*) noexcept { }
+	virtual void on(ClientRemoved, Client*) noexcept { }
 };
 
 } // namespace dcpp

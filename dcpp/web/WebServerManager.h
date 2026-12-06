@@ -25,6 +25,7 @@
 #include <dcpp/web/api/ApiModule.h>
 #include <dcpp/web/api/WebUserManager.h>
 #include <dcpp/web/modules/EventLog.h>
+#include <dcpp/web/modules/HubService.h>
 #include <dcpp/web/server/TaskPool.h>
 #include <dcpp/web/server/Timer.h>
 #include <dcpp/web/server/WebServer.h>
@@ -91,6 +92,7 @@ public:
 	WebServer& getServer() noexcept { return server; }
 	FileServer& getFileServer() noexcept { return fileServer; }
 	EventLog& getEventLog() noexcept { return eventLog; }
+	HubService& getHubService() noexcept { return hubService; }
 
 	/** The ports that were actually bound ("" when not listening). */
 	std::string getPlainPort() const;
@@ -124,6 +126,31 @@ public:
 	std::function<void ()> getShutdownF() const {
 		std::lock_guard<std::mutex> l(mutex);
 		return shutdownF;
+	}
+
+	typedef std::function<void (std::function<void ()>)> CoreExecutor;
+
+	/**
+	 * Where calls that change hubs and other core objects run. The client's windows own those objects and
+	 * use them from the user interface thread, so the application gives that thread here; without an
+	 * executor (tests, a headless run) the call runs at once on the calling thread.
+	 */
+	void setCoreExecutor(CoreExecutor f) {
+		std::lock_guard<std::mutex> l(mutex);
+		coreExecutor = std::move(f);
+	}
+	void runOnCore(std::function<void ()> f) const {
+		CoreExecutor e;
+		{
+			std::lock_guard<std::mutex> l(mutex);
+			e = coreExecutor;
+		}
+
+		if(e) {
+			e(std::move(f));
+		} else {
+			f();
+		}
 	}
 
 private:
@@ -160,6 +187,7 @@ private:
 	WebUserManager userManager;
 	FileServer fileServer;
 	EventLog eventLog;
+	HubService hubService;
 	TaskPool pool;
 	TimerService timers;
 	WebServer server;
@@ -174,6 +202,7 @@ private:
 	std::atomic<bool> timerAdded { false };
 	std::atomic<int> maintenanceCounter { 0 };
 	std::function<void ()> shutdownF;
+	CoreExecutor coreExecutor;
 
 	mutable std::mutex mutex;
 	std::map<std::string, ModuleFactory> factories;

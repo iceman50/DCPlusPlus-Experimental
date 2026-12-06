@@ -62,6 +62,7 @@ Client* ClientManager::getClient(const string& aHubURL) {
 	}
 
 	c->addListener(this);
+	fire(ClientManagerListener::ClientCreated(), c);
 
 	return c;
 }
@@ -75,6 +76,7 @@ void ClientManager::putClient(Client* aClient) {
 	}
 
 	fire(ClientManagerListener::ClientDisconnected(), aClient);
+	fire(ClientManagerListener::ClientRemoved(), aClient);
 	aClient->removeListeners();
 	aClient->shutdown();
 	delete aClient;

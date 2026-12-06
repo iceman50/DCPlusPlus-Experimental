@@ -300,6 +300,8 @@ lockedStatus(false)
 	// "Shut down" from the web API closes the window as the Exit menu does, so the exit confirmation and
 	// the lock password still apply.
 	web::WebServerManager::getInstance()->setShutdownF([this] { callAsync([this] { close(true); }); });
+	// Hubs and the like belong to the windows, which use them on this thread; the web API changes them here too.
+	web::WebServerManager::getInstance()->setCoreExecutor([this](std::function<void ()> f) { callAsync(std::move(f)); });
 
 	callAsync([this] {
 		int cmdShow = dwt::Application::instance().getCmdShow();
@@ -1265,6 +1267,8 @@ bool MainWindow::handleClosing() {
 		if(confirmExit())
 		{
 			web::WebServerManager::getInstance()->setShutdownF(nullptr);
+			// Nothing may touch hubs while the windows go away.
+			web::WebServerManager::getInstance()->setCoreExecutor([](std::function<void ()>) { });
 			geoUpdater.stop();
 			saveWindowSettings();
 

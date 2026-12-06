@@ -66,6 +66,8 @@ public:
 	void info(Holder h = nullptr);
 
 	virtual size_t getUserCount() const = 0;
+	/** The users now in the hub (the objects live as long as the hub is connected; use them on the hub's callbacks). */
+	OnlineUserList getOnlineUsers() const { return getUsers(); }
 	virtual int64_t getAvailable() const = 0;
 
 	virtual void emulateCommand(const string& cmd) = 0;

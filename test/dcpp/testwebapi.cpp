@@ -21,6 +21,7 @@
 
 #ifdef _WIN32
 
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -28,6 +29,18 @@
 
 #include <dcpp/core/crypto/CryptoManager.h>
 #include <dcpp/core/io/File.h>
+#include <dcpp/bbs/BBSManager.h>
+#include <dcpp/connection/http/HttpManager.h>
+#include <dcpp/connection/socket/BufferedSocket.h>
+#include <dcpp/connectivity/ConnectivityManager.h>
+#include <dcpp/favorites/FavoriteManager.h>
+#include <dcpp/hash/HashManager.h>
+#include <dcpp/plugins/PluginManager.h>
+#include <dcpp/queue/QueueManager.h>
+#include <dcpp/search/SearchManager.h>
+#include <dcpp/share/ShareManager.h>
+#include <dcpp/transfer/upload/UploadManager.h>
+#include <dcpp/user/UserMatchManager.h>
 #include <dcpp/core/timer/TimerManager.h>
 #include <dcpp/events/LogManager.h>
 #include <dcpp/hub/ClientManager.h>
@@ -77,6 +90,7 @@ protected:
 		LogManager::newInstance();
 		TimerManager::newInstance();
 		ClientManager::newInstance();
+		ConnectivityManager::newInstance();
 		CryptoManager::newInstance();
 		SettingsManager::getInstance()->set(SettingsManager::TLS_CERTIFICATE_FILE, (base / "local.crt").u8string());
 		SettingsManager::getInstance()->set(SettingsManager::TLS_PRIVATE_KEY_FILE, (base / "local.key").u8string());
@@ -93,6 +107,7 @@ protected:
 		WebServerManager::getInstance()->stop();
 		WebServerManager::deleteInstance();
 		CryptoManager::deleteInstance();
+		ConnectivityManager::deleteInstance();
 		ClientManager::deleteInstance();
 		TimerManager::getInstance()->shutdown();
 		TimerManager::deleteInstance();
@@ -1083,4 +1098,333 @@ TEST_F(webapi, list_views_send_the_window_and_what_changes) {
 
 	// Without the permission the view isn't there at all.
 	EXPECT_EQ(403, http(h, "POST", "/api/v1/web_users/web_user_view/settings", "{}", bearer(other)).status);
+}
+
+namespace {
+
+// A logged-in WebSocket that sets events aside while it waits for the answer to a call.
+struct WsClient {
+	WebClient c;
+	int nextId = 1000;
+	std::deque<json> events;
+
+	bool open(const string& port) {
+		return c.open(port, false) && c.upgrade("/api/v1/");
+	}
+
+	json read(int ms = 5000) {
+		WebClient::Frame f;
+		while(c.readFrame(f, ms)) {
+			if(f.op == ws::OP_TEXT) {
+				return json::parse(f.payload, nullptr, false);
+			}
+			if(f.op == ws::OP_PING) {
+				c.writeFrame(ws::OP_PONG, f.payload);
+			}
+		}
+		return json();
+	}
+
+	json call(const string& method, const string& path, const json& data = json()) {
+		const int id = ++nextId;
+		json m = { { "method", method }, { "path", path }, { "callback_id", id } };
+		if(!data.is_null()) {
+			m["data"] = data;
+		}
+		c.writeFrame(ws::OP_TEXT, m.dump());
+
+		for(;;) {
+			auto r = read();
+			if(r.is_null()) {
+				return r;
+			}
+			if(r.contains("callback_id") && r["callback_id"] == id) {
+				return r;
+			}
+			events.push_back(r);
+		}
+	}
+
+	// The next event with the name (others are dropped); null when it doesn't come.
+	json event(const string& name, int ms = 5000) {
+		for(;;) {
+			while(!events.empty()) {
+				auto e = events.front();
+				events.pop_front();
+				if(e.value("event", string()) == name) {
+					return e;
+				}
+			}
+
+			auto r = read(ms);
+			if(r.is_null()) {
+				return r;
+			}
+			events.push_back(r);
+		}
+	}
+};
+
+}
+
+// Hubs that really connect need the managers a client has.
+class webhubs : public webapi {
+protected:
+	void SetUp() override {
+		webapi::SetUp();
+		HashManager::newInstance();
+		SearchManager::newInstance();
+		UploadManager::newInstance();
+		QueueManager::newInstance();
+		ShareManager::newInstance();
+		BBSManager::newInstance();
+		HttpManager::newInstance();
+		FavoriteManager::newInstance();
+		PluginManager::newInstance();
+		UserMatchManager::newInstance();
+	}
+
+	void TearDown() override {
+		WebServerManager::getInstance()->stop();
+		BufferedSocket::waitShutdown();
+		UserMatchManager::deleteInstance();
+		PluginManager::deleteInstance();
+		BBSManager::deleteInstance();
+		ShareManager::deleteInstance();
+		FavoriteManager::getInstance()->shutdown();
+		FavoriteManager::deleteInstance();
+		HttpManager::getInstance()->shutdown();
+		HttpManager::deleteInstance();
+		QueueManager::deleteInstance();
+		UploadManager::deleteInstance();
+		SearchManager::deleteInstance();
+		HashManager::getInstance()->shutdown();
+		HashManager::deleteInstance();
+		webapi::TearDown();
+	}
+};
+
+TEST_F(webhubs, hubs_opened_through_the_api_are_listed_and_closed) {
+	addUser("viewer", "viewer-password", { "hubs_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "hub_created", "hub_removed", "hub_updated", "hub_status" }) {
+		ASSERT_EQ(204, s.call("POST", string("hubs/listeners/") + name)["code"]);
+	}
+
+	// Nothing is open yet.
+	auto list = s.call("GET", "hubs");
+	ASSERT_EQ(200, list["code"]);
+	EXPECT_TRUE(list["data"].empty());
+
+	// Bad addresses are refused before anything is made.
+	auto bad = s.call("POST", "hubs", { { "hub_url", "http://example.com" } });
+	EXPECT_EQ(422, bad["code"]);
+	EXPECT_EQ("hub_url", bad["error"]["field"]);
+	EXPECT_EQ(422, s.call("POST", "hubs", json::object())["code"]);
+
+	// A hub nobody listens at: the connection is refused at once, which the hub reports.
+	auto created = s.call("POST", "hubs", { { "hub_url", "dchub://127.0.0.1:1" } });
+	ASSERT_EQ(200, created["code"]) << created.dump();
+	const int id = created["data"]["id"];
+	EXPECT_EQ("dchub://127.0.0.1:1", created["data"]["hub_url"]);
+	EXPECT_EQ("dchub://127.0.0.1:1", created["data"]["identity"]["name"]);
+
+	auto ev = s.event("hub_created");
+	ASSERT_FALSE(ev.is_null());
+	EXPECT_EQ(id, ev["data"]["id"]);
+
+	// The same address again is a conflict.
+	EXPECT_EQ(409, s.call("POST", "hubs", { { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
+
+	EXPECT_EQ(200, s.call("GET", "hubs/" + std::to_string(id))["code"]);
+	EXPECT_EQ(404, s.call("GET", "hubs/99999")["code"]);
+	auto found = s.call("POST", "hubs/find_by_url", { { "hub_url", "dchub://127.0.0.1:1" } });
+	ASSERT_EQ(200, found["code"]);
+	EXPECT_EQ(id, found["data"]["id"]);
+	EXPECT_EQ(404, s.call("POST", "hubs/find_by_url", { { "hub_url", "dchub://nowhere:1" } })["code"]);
+
+	// The refused connection ends in "disconnected", and the hub says why in its chat.
+	const string path = "hubs/" + std::to_string(id);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["connect_state"]["id"].get<string>() == "disconnected"; }));
+	json statusEvent = s.event("hub_status");
+	ASSERT_FALSE(statusEvent.is_null());
+	EXPECT_EQ(id, statusEvent["id"]);
+	auto messages = s.call("GET", path + "/messages/50");
+	ASSERT_EQ(200, messages["code"]);
+	ASSERT_FALSE(messages["data"].empty());
+	bool sawError = false;
+	for(const auto& m: messages["data"]) {
+		ASSERT_TRUE(m.contains("log_message"));
+		if(m["log_message"]["severity"] == "error") {
+			sawError = true;
+		}
+	}
+	EXPECT_TRUE(sawError);
+
+	// Reconnecting works on the hub, and the viewer can look but not touch.
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/hubs", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/hubs", json({ { "hub_url", "dchub://127.0.0.1:2" } }).dump(), bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/" + path + "/chat_message", json({ { "text", "x" } }).dump(), bearer(viewer)).status);
+
+	// Closing removes it everywhere.
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	ev = s.event("hub_removed");
+	ASSERT_FALSE(ev.is_null());
+	EXPECT_EQ(id, ev["data"]["id"]);
+	EXPECT_TRUE(s.call("GET", "hubs")["data"].empty());
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+}
+
+TEST_F(webhubs, a_hub_a_window_owns_can_be_chatted_in_but_not_closed) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	ASSERT_EQ(204, s.call("POST", "hubs/listeners/hub_created")["code"]);
+	ASSERT_EQ(204, s.call("POST", "hubs/listeners/hub_message")["code"]);
+	ASSERT_EQ(204, s.call("POST", "hubs/listeners/hub_updated")["code"]);
+
+	// What a hub window does: make the hub and listen to it.
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	auto ev = s.event("hub_created");
+	ASSERT_FALSE(ev.is_null());
+	const int id = ev["data"]["id"];
+	EXPECT_EQ(static_cast<int>(client->getUniqueId()), id);
+	const string path = "hubs/" + std::to_string(id);
+
+	// Users and chat that come from the hub.
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$alice@example.com$1234567$");
+	// No connection speed: a bot.
+	client->emulateCommand("$MyINFO $ALL robot beep<Bot V:1,M:A,H:0/0/0,S:0>$ $" "" "$$0$");
+	client->emulateCommand("<alice> hello http://example.com/x. bye");
+	client->emulateCommand("<robot> beep boop");
+
+	auto msg = s.event("hub_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ(id, msg["id"]);
+	EXPECT_EQ("alice", msg["data"]["from"]["nick"]);
+	EXPECT_EQ(id, msg["data"]["from"]["hub_session_id"]);
+	EXPECT_FALSE(msg["data"]["is_read"].get<bool>());
+	ASSERT_EQ(1u, msg["data"]["highlights"].size());
+	const json link = msg["data"]["highlights"][0];
+	EXPECT_EQ("link_url", link["type"]);
+	EXPECT_EQ("http://example.com/x", link["text"]);
+	EXPECT_EQ(6, link["position"]["start"]);
+	EXPECT_EQ(26, link["position"]["end"]);
+
+	// A message of the bot counts as a bot message, not a user one.
+	auto got = s.call("GET", path);
+	ASSERT_EQ(200, got["code"]);
+	EXPECT_TRUE(waitUntil([&] {
+		auto c = s.call("GET", path)["data"]["message_counts"]["unread"];
+		return c["user"].get<int>() == 1 && c["bot"].get<int>() == 1;
+	}));
+
+	auto users = s.call("GET", path + "/users/0/10");
+	ASSERT_EQ(200, users["code"]);
+	ASSERT_EQ(2u, users["data"].size());
+	json alice;
+	for(const auto& u: users["data"]) {
+		if(u["nick"] == "alice") alice = u;
+	}
+	ASSERT_FALSE(alice.is_null());
+	EXPECT_EQ(1234567, alice["share_size"]);
+	EXPECT_EQ("some description", alice["description"]);
+	EXPECT_EQ("alice@example.com", alice["email"]);
+	EXPECT_EQ("dchub://127.0.0.1:1", alice["hub_url"]);
+	EXPECT_EQ(200, s.call("GET", path + "/users/" + std::to_string(alice["id"].get<int>()))["code"]);
+	EXPECT_EQ(200, s.call("GET", path + "/users/" + alice["cid"].get<string>())["code"]);
+	EXPECT_EQ(404, s.call("GET", path + "/users/987654")["code"]);
+
+	auto counts = s.call("GET", path + "/counts");
+	ASSERT_EQ(200, counts["code"]);
+	EXPECT_EQ(2, counts["data"]["user_count"]);
+	EXPECT_EQ(1234567, counts["data"]["share_size"]);
+
+	// The list view of the users: window, properties and an update when somebody changes.
+	ASSERT_EQ(204, s.call("POST", path + "/hub_user_view/settings", { { "range_start", 0 }, { "max_count", 10 }, { "sort_property", "nick" }, { "sort_ascending", true } })["code"]);
+	auto view = s.event("hub_user_view_updated");
+	ASSERT_FALSE(view.is_null());
+	EXPECT_EQ(id, view["id"]);
+	ASSERT_TRUE(view["data"].contains("items"));
+	ASSERT_EQ(2u, view["data"]["items"].size());
+	EXPECT_EQ("alice", view["data"]["items"][0]["properties"]["nick"]);
+	EXPECT_EQ("robot", view["data"]["items"][1]["properties"]["nick"]);
+
+	// Marking as read and clearing change the counts; messages come back oldest first as chat messages.
+	auto listed = s.call("GET", path + "/messages/50");
+	ASSERT_EQ(200, listed["code"]);
+	ASSERT_EQ(2u, listed["data"].size());
+	EXPECT_TRUE(listed["data"][0].contains("chat_message"));
+	EXPECT_EQ("hello http://example.com/x. bye", listed["data"][0]["chat_message"]["text"]);
+	EXPECT_EQ(204, s.call("POST", path + "/messages/read")["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["message_counts"]["unread"]["user"].get<int>() == 0; }));
+	auto hl = s.call("GET", path + "/messages/highlights/" + std::to_string(link["id"].get<int>()));
+	ASSERT_EQ(200, hl["code"]);
+	EXPECT_EQ("http://example.com/x", hl["data"]["text"]);
+	EXPECT_EQ(404, s.call("GET", path + "/messages/highlights/99999999")["code"]);
+
+	// Sending needs a connected hub; the error says so, and sending to all hubs counts the ones that took it.
+	auto sent = s.call("POST", path + "/chat_message", { { "text", "hi" } });
+	EXPECT_EQ(500, sent["code"]);
+	EXPECT_NE(string::npos, sent["error"]["message"].get<string>().find("not connected"));
+	EXPECT_EQ(422, s.call("POST", path + "/chat_message", json::object())["code"]);
+	auto all = s.call("POST", "hubs/chat_message", { { "text", "hi" } });
+	ASSERT_EQ(200, all["code"]);
+	EXPECT_EQ(0, all["data"]["sent"]);
+
+	// A status line written through the API is in the chat and counted.
+	ASSERT_EQ(204, s.call("POST", "hubs/listeners/hub_status")["code"]);
+	EXPECT_EQ(204, s.call("POST", path + "/status_message", { { "text", "note" }, { "severity", "warning" } })["code"]);
+	auto status = s.event("hub_status");
+	ASSERT_FALSE(status.is_null());
+	EXPECT_EQ("note", status["data"]["text"]);
+	EXPECT_EQ("warning", status["data"]["severity"]);
+	EXPECT_EQ("system", status["data"]["type"]);
+	EXPECT_EQ(422, s.call("POST", path + "/status_message", { { "text", "x" }, { "severity", "loud" } })["code"]);
+	auto sentStatus = s.call("POST", "hubs/status_message", { { "text", "to all" }, { "severity", "info" }, { "hub_urls", { "dchub://127.0.0.1:1", "dchub://nowhere:1" } } });
+	ASSERT_EQ(200, sentStatus["code"]);
+	EXPECT_EQ(1, sentStatus["data"]["sent"]);
+
+	// Settings that the API may change.
+	EXPECT_EQ(204, s.call("PATCH", path, { { "show_joins", true } })["code"]);
+	auto updated = s.event("hub_updated");
+	while(!updated.is_null() && !updated["data"].contains("settings")) {
+		updated = s.event("hub_updated");
+	}
+	ASSERT_FALSE(updated.is_null());
+	EXPECT_TRUE(updated["data"]["settings"]["show_joins"].get<bool>());
+	EXPECT_TRUE(s.call("GET", path)["data"]["settings"]["show_joins"].get<bool>());
+
+	// Clearing the chat empties it.
+	EXPECT_EQ(204, s.call("DELETE", path + "/messages")["code"]);
+	EXPECT_TRUE(s.call("GET", path + "/messages/50")["data"].empty());
+	EXPECT_EQ(0, s.call("GET", path)["data"]["message_counts"]["total"]);
+
+	// Statistics over the users of all hubs.
+	auto stats = s.call("GET", "hubs/stats");
+	ASSERT_EQ(200, stats["code"]);
+	EXPECT_EQ(2, stats["data"]["total_users"]);
+	EXPECT_EQ(2, stats["data"]["unique_users"]);
+
+	// A window's hub can't be closed through the API.
+	EXPECT_EQ(403, s.call("DELETE", path)["code"]);
+
+	// A user who leaves is gone from the list.
+	client->emulateCommand("$Quit alice");
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path + "/counts")["data"]["user_count"].get<int>() == 1; }));
+
+	// The window closing the hub removes it from the API.
+	ASSERT_EQ(204, s.call("POST", "hubs/listeners/hub_removed")["code"]);
+	ClientManager::getInstance()->putClient(client);
+	ev = s.event("hub_removed");
+	ASSERT_FALSE(ev.is_null());
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
 }
