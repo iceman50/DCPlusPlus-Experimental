@@ -12,7 +12,7 @@
 Experimental adds to DC++; the Settings dialog keeps the options of DC++ itself. Open it from
 <em>View &gt; Experimental</em>, or with the button on the <em>Experimental</em> page of Settings (which closes
 Settings as OK does). Its tabs are <em>Themes</em>, <em>Icons</em>, <em>Emoticons</em>, <em>Chat and sharing</em>, <em>Chat reports</em>,
-<em>Transfers and hashing</em>, <em>Private Send</em>, <em>Protocol limits</em> and <em>Other</em>. Each tab shows its
+<em>Transfers and hashing</em>, <em>Private Send</em>, <em>Protocol limits</em>, <em>Web server</em> and <em>Other</em>. Each tab shows its
 groups in two columns when the window is wide enough and in one otherwise, and scrolls when the window is
 too small for it. The box at the bottom shows the help for the option that has the focus.</p>
 <p>Changes apply at once, without an OK button: check boxes and lists when they change, and number and text
@@ -376,6 +376,35 @@ encrypted search results; the oldest is dropped first. Minimum: 1. Default: 64.<
   <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_BBS_MAX_BOARDS">The most bulletin boards (BBS0) kept for each hub. Further
 boards the hub announces, or that its posts refer to, are ignored, with a single status message. Range: 1 to
 1000. Default: 100.</dd>
+</dl>
+
+<h2 id="webserver">Web server</h2>
+<p>The web server lets a browser, or an app that speaks the AirDC++ web API, control this client from this
+computer or from other devices: chat, queue, search and the rest of the AirDC++ web interface. It is off by
+default. Its own settings are kept in <code>web-server.json</code> and its accounts in <code>web-users.json</code>,
+both in the settings folder.</p>
+<dl style="margin-left: 40px;">
+  <dt>Run the web server</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ENABLED">Starts the web server, and starts it again with DC++ from now
+on. The server needs at least one administrator account; turning this on with none asks for one. The status line
+shows the ports in use and the fingerprint of the server's HTTPS certificate. If the server can't start (for
+example a port is taken by another program) the reason is in the System Log. Default: off.</dd>
+  <dt>HTTPS port, HTTP port</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_PORTS">The ports the server listens on. HTTPS is the port to
+use: passwords and everything else are encrypted. The certificate is made by DC++ for the server, so a browser
+warns about it the first time (compare its fingerprint with the one shown here). The HTTP port sends
+everything unprotected and is only open to this computer; 0 turns a port off. Changing a port restarts the
+server and ends the sessions that are logged in. Defaults: HTTPS 5601, HTTP 5600.</dd>
+  <dt>Let other devices on the network connect</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ALLOW_OTHERS">Off, the HTTPS port answers only programs on this
+computer. On, any device that can reach this computer can open the login page, so use long passwords and make
+sure the port is not forwarded from the internet unless you mean to. The HTTP port always stays on this
+computer. Default: off.</dd>
+  <dt>Accounts</dt>
+  <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ACCOUNTS">The accounts that can log in. An administrator can do
+everything, including changing the other accounts: accounts with only some rights are added in the web interface
+(Settings, Web users). <b>Change password</b> ends the account's sessions. Passwords have at least 8 characters
+and are stored only as a salted, slow hash. The last administrator can't be removed.</dd>
 </dl>
 
 <h2>Other: offline message outbox</h2>

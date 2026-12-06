@@ -64,6 +64,7 @@
 #include <dcpp/private_chat/PrivateChatManager.h>
 #include <dcpp/core/version.h>
 #include <dcpp/recents/WindowInfo.h>
+#include <dcpp/web/WebServerManager.h>
 
 #include <dwt/Application.h>
 #include <dwt/DWTException.h>
@@ -295,6 +296,10 @@ lockedStatus(false)
 	}
 
 	callAsync([this] { runUnlocked([this] { parseCommandLine(tstring(::GetCommandLine())); }); });
+
+	// "Shut down" from the web API closes the window as the Exit menu does, so the exit confirmation and
+	// the lock password still apply.
+	web::WebServerManager::getInstance()->setShutdownF([this] { callAsync([this] { close(true); }); });
 
 	callAsync([this] {
 		int cmdShow = dwt::Application::instance().getCmdShow();
@@ -1259,6 +1264,7 @@ bool MainWindow::handleClosing() {
 	if(!closing()) {
 		if(confirmExit())
 		{
+			web::WebServerManager::getInstance()->setShutdownF(nullptr);
 			geoUpdater.stop();
 			saveWindowSettings();
 

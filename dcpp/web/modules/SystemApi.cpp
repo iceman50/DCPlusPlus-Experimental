@@ -79,8 +79,9 @@ protected:
 		sleep(500);
 		auto* manager = WebServerManager::getInstance();
 		if(shutdown) {
-			if(manager->getShutdownF()) {
-				manager->getShutdownF()();
+			const auto f = manager->getShutdownF();
+			if(f) {
+				f();
 			}
 		} else {
 			manager->stop();

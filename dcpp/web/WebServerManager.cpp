@@ -18,6 +18,7 @@
 #include "stdinc.h"
 #include <dcpp/web/WebServerManager.h>
 
+#include <dcpp/core/thread/Thread.h>
 #include <dcpp/events/LogManager.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/web/api/Session.h>
@@ -98,7 +99,42 @@ WebServerManager::WebServerManager() : userManager(this), timers([this](std::fun
 	settings.setLogF(logF);
 }
 
+// Runs one stop-and-maybe-start for applyAsync.
+class WebServerManager::ApplyThread : public Thread {
+public:
+	ApplyThread(WebServerManager& manager, bool run) : manager(manager), runAfter(run) { }
+
+protected:
+	int run() override {
+		manager.stop();
+		if(runAfter) {
+			manager.start();
+		}
+		return 0;
+	}
+
+private:
+	WebServerManager& manager;
+	const bool runAfter;
+};
+
+void WebServerManager::applyAsync(bool run) {
+	std::lock_guard<std::mutex> l(applyMutex);
+	// A change made while the last one is still going waits for it.
+	if(applyThread) {
+		applyThread->join();
+	}
+	applyThread.reset(new ApplyThread(*this, run));
+	applyThread->start();
+}
+
 WebServerManager::~WebServerManager() {
+	{
+		std::lock_guard<std::mutex> l(applyMutex);
+		if(applyThread) {
+			applyThread->join();
+		}
+	}
 	stop();
 	userManager.removeListener(watcher.get());
 }

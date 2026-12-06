@@ -79,6 +79,11 @@ public:
 	 */
 	bool start();
 	void stop();
+	/**
+	 * Stop the server and, with run, start it again, on a thread of its own (stopping can take a few
+	 * seconds while connections close). For the user interface, which must not wait for that.
+	 */
+	void applyAsync(bool run);
 	bool isRunning() const noexcept { return running; }
 
 	WebUserManager& getUserManager() noexcept { return userManager; }
@@ -111,8 +116,15 @@ public:
 	void runMaintenance(uint64_t tick, time_t now);
 
 	/** Called by the application when the whole client should exit (system/shutdown). */
-	void setShutdownF(std::function<void ()> f) { shutdownF = std::move(f); }
-	const std::function<void ()>& getShutdownF() const noexcept { return shutdownF; }
+	void setShutdownF(std::function<void ()> f) {
+		std::lock_guard<std::mutex> l(mutex);
+		shutdownF = std::move(f);
+	}
+	/** A copy: the function can be replaced from another thread at any time. */
+	std::function<void ()> getShutdownF() const {
+		std::lock_guard<std::mutex> l(mutex);
+		return shutdownF;
+	}
 
 private:
 	friend class Singleton<WebServerManager>;
@@ -120,6 +132,7 @@ private:
 	~WebServerManager();
 
 	struct SocketState;
+	class ApplyThread;
 
 	// WebServerHandler
 	size_t maxBodySize(const HttpRequest& request) override;
@@ -166,6 +179,8 @@ private:
 	std::map<std::string, ModuleFactory> factories;
 	std::map<uint64_t, std::shared_ptr<WebSocketConnection>> sockets;
 	std::mutex lifecycleMutex;
+	std::mutex applyMutex;
+	std::unique_ptr<ApplyThread> applyThread;
 
 };
 

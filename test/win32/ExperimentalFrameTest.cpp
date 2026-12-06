@@ -35,6 +35,7 @@
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/share/ShareManager.h>
 #include <dcpp/transfer/upload/UploadManager.h>
+#include <dcpp/web/WebServerManager.h>
 #include <dwt/Application.h>
 #include <dwt/Appearance.h>
 #include <dwt/widgets/Button.h>
@@ -331,7 +332,7 @@ void loadsQuickly(dwt::Window* window, dwt::Application& app) {
 void layout(dwt::Window* window, dwt::Application& app) {
 	auto frame = open(window, app, 1800, 1400);
 	check(frame->pages.size() == ExperimentalFrame::PAGE_LAST && frame->tabs->size() == ExperimentalFrame::PAGE_LAST,
-		"The Experimental window does not have its nine tabs");
+		"The Experimental window does not have its ten tabs");
 
 	// Every group is placed (a Grid leaves children past its last row unplaced) and scrolls with
 	// its tab, and in a wide window each tab's groups share the width in two columns.
@@ -354,7 +355,7 @@ void layout(dwt::Window* window, dwt::Application& app) {
 		placed[tabOf(child)].push_back(rect);
 		++groups;
 	}
-	check(groups == 28, "The Experimental groups were not all found");
+	check(groups == 30, "The Experimental groups were not all found");
 	for(const auto& tab: placed) {
 		bool sideBySide = false;
 		for(const auto& a: tab.second) {
@@ -965,6 +966,7 @@ int dwtMain(dwt::Application& app) {
 		UploadManager::newInstance();
 		QueueManager::newInstance();
 		ShareManager::newInstance();
+		dcpp::web::WebServerManager::newInstance();
 		IconManager::initialize();
 		UiServices::initFont();
 		ControlSeeds::init();
@@ -986,6 +988,7 @@ int dwtMain(dwt::Application& app) {
 		settingsOpensTheWindow(window);
 		DestroyWindow(window->handle());
 
+		dcpp::web::WebServerManager::deleteInstance();
 		ShareManager::deleteInstance();
 		QueueManager::deleteInstance();
 		UploadManager::deleteInstance();
@@ -999,7 +1002,7 @@ int dwtMain(dwt::Application& app) {
 		LogManager::deleteInstance();
 		SettingsManager::deleteInstance();
 		ResourceManager::deleteInstance();
-		std::puts("PASS: the Experimental window lays out its nine tabs in two columns (one when narrow) that scroll, "
+		std::puts("PASS: the Experimental window lays out its ten tabs in two columns (one when narrow) that scroll, "
 			"applies changes at once without half-typed numbers, saves them, and Settings opens it.");
 		return 0;
 	} catch(const std::exception& e) {

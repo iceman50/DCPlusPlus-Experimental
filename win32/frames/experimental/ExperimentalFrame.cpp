@@ -39,6 +39,7 @@
 #include <win32/frames/experimental/IconsTab.h>
 #include <win32/frames/experimental/StatsTab.h>
 #include <win32/frames/experimental/ThemesTab.h>
+#include <win32/frames/experimental/WebServerTab.h>
 #include <win32/frames/hub/HubFrame.h>
 #include <win32/frames/private_chat/PrivateFrame.h>
 #include <win32/util/AppAppearance.h>
@@ -103,6 +104,7 @@ ExperimentalFrame::ExperimentalFrame(TabViewPtr parent) :
 		pages.push_back(new TransfersTab(tabs, live));
 		pages.push_back(new PrivateSendTab(tabs, live));
 		pages.push_back(new ProtocolLimitsTab(tabs, live));
+		pages.push_back(new WebServerTab(tabs, live));
 		pages.push_back(new OtherTab(tabs, live));
 	}
 
