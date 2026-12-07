@@ -39,7 +39,9 @@
 #include <dcpp/plugins/PluginManager.h>
 #include <dcpp/queue/QueueManager.h>
 #include <dcpp/search/SearchManager.h>
+#include <dcpp/search/SearchResult.h>
 #include <dcpp/share/ShareManager.h>
+#include <dcpp/transfer/download/DownloadManager.h>
 #include <dcpp/transfer/upload/UploadManager.h>
 #include <dcpp/user/UserMatchManager.h>
 #include <dcpp/core/timer/TimerManager.h>
@@ -2367,4 +2369,328 @@ TEST_F(webhubs, queue_bundles_files_priorities_and_events) {
 	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/bundles/0/100")["data"].empty(); }));
 	EXPECT_TRUE(s.call("GET", "queue/files/" + testTTH('D'))["data"].empty());
 	EXPECT_EQ(0, s.call("GET", "transfers/stats")["data"]["queued_bytes"]);
+}
+
+TEST_F(webhubs, search_instances_queries_results_and_types) {
+	addUser("viewer", "viewer-password", { "queue_view" });
+	ConnectionManager::newInstance();
+	DownloadManager::newInstance();
+	// Must go before the timers and the server whatever way the test ends.
+	std::shared_ptr<void> connections(nullptr, [](void*) {
+		WebServerManager::getInstance()->stop();
+		DownloadManager::deleteInstance();
+		ConnectionManager::deleteInstance();
+	});
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "search_instance_created", "search_instance_removed", "search_types_updated" }) {
+		ASSERT_EQ(204, s.call("POST", string("search/listeners/") + name)["code"]);
+	}
+
+	EXPECT_TRUE(s.call("GET", "search")["data"].empty());
+	auto created = s.call("POST", "search", { { "expiration", 0 } });
+	ASSERT_EQ(200, created["code"]) << created.dump();
+	const int id = created["data"]["id"];
+	const string path = "search/" + std::to_string(id);
+	EXPECT_TRUE(created["data"]["expires_in"].is_null());
+	EXPECT_EQ("session:", created["data"]["owner"].get<string>().substr(0, 8));
+	EXPECT_EQ(0, created["data"]["result_count"]);
+	EXPECT_TRUE(created["data"]["query"].is_null());
+	auto createdEvent = s.event("search_instance_created");
+	ASSERT_FALSE(createdEvent.is_null());
+	EXPECT_EQ(id, createdEvent["data"]["id"]);
+	EXPECT_EQ(1u, s.call("GET", "search")["data"].size());
+	EXPECT_EQ(200, s.call("GET", path)["code"]);
+	EXPECT_EQ(404, s.call("GET", "search/99999")["code"]);
+	for(auto name: { "search_result_added", "search_result_updated", "search_user_result", "search_hub_searches_queued", "search_hub_searches_sent" }) {
+		ASSERT_EQ(204, s.call("POST", path + "/listeners/" + name)["code"]);
+	}
+
+	// Searches need something to look for, and hubs to look in.
+	EXPECT_EQ(400, s.call("POST", path + "/hub_search", { { "query", { { "file_type", "any" } } } })["code"]);
+	EXPECT_EQ(422, s.call("POST", path + "/hub_search", json::object())["code"]);
+	EXPECT_EQ(400, s.call("POST", path + "/hub_search", { { "query", { { "pattern", "linux iso" }, { "file_type", "no such type" } } } })["code"]);
+	auto noHubs = s.call("POST", path + "/hub_search", { { "query", { { "pattern", "linux iso" } } } });
+	EXPECT_EQ(400, noHubs["code"]);
+	EXPECT_NE(string::npos, noHubs["error"]["message"].get<string>().find("hubs"));
+
+	// A hub that is connected
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->emulateCommand("$MyINFO $ALL bob some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$7654321$");
+	client->fire(ClientListener::Connected(), client);
+	auto alice = ClientManager::getInstance()->findLegacyUser("alice");
+	auto bob = ClientManager::getInstance()->findLegacyUser("bob");
+	ASSERT_TRUE(alice.user);
+	ASSERT_TRUE(bob.user);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "hubs")["data"].size() == 1 && s.call("GET", "hubs")["data"][0]["connect_state"]["id"] == "connected"; }));
+
+	auto sent = s.call("POST", path + "/hub_search", { { "query", { { "pattern", "linux iso -beta" }, { "min_size", 100 } } } });
+	ASSERT_EQ(200, sent["code"]) << sent.dump();
+	const string searchId = sent["data"]["search_id"];
+	EXPECT_FALSE(searchId.empty());
+	EXPECT_EQ(1, sent["data"]["queued_count"]);
+	EXPECT_EQ("linux iso -beta", sent["data"]["query"]["pattern"]);
+	EXPECT_EQ(100, sent["data"]["query"]["min_size"]);
+	EXPECT_EQ("any", sent["data"]["query"]["file_type"]);
+	auto queued = s.event("search_hub_searches_queued");
+	ASSERT_FALSE(queued.is_null());
+	EXPECT_EQ(id, queued["id"]);
+	EXPECT_EQ(searchId, queued["data"]["search_id"]);
+	auto sentEvent = s.event("search_hub_searches_sent", 8000);
+	ASSERT_FALSE(sentEvent.is_null());
+	EXPECT_EQ(1, sentEvent["data"]["sent"]);
+	EXPECT_EQ(searchId, sentEvent["data"]["search_id"]);
+	auto instance = s.call("GET", path);
+	EXPECT_EQ(searchId, instance["data"]["current_search_id"]);
+	EXPECT_EQ("linux iso -beta", instance["data"]["query"]["pattern"]);
+
+	// Results: the ones for this search that fit the query are kept, and the same file from another user joins the first.
+	const string tth = testTTH('E');
+	auto result = [&](UserPtr user, const string& file, int64_t size, const string& token, SearchResult::Types type = SearchResult::TYPE_FILE) {
+		SearchResultPtr sr(new SearchResult(HintedUser(user, "dchub://127.0.0.1:1"), type, 3, 2, size, file, "hub", "192.0.2.5",
+			type == SearchResult::TYPE_FILE ? TTHValue(tth) : TTHValue(), token, Style()));
+		SearchManager::getInstance()->fire(SearchManagerListener::SR(), sr);
+	};
+	result(alice.user, "Share\\Linux ISO\\linux iso v1.iso", 1000, "some other search");
+	result(alice.user, "Share\\Linux ISO\\linux iso beta.iso", 1000, searchId);
+	result(alice.user, "Share\\Linux ISO\\linux iso tiny.iso", 50, searchId);
+	result(alice.user, "Share\\Docs\\readme.txt", 1000, searchId);
+	result(alice.user, "Share\\Linux ISO\\linux iso v1.iso", 1000, searchId);
+	auto added = s.event("search_result_added");
+	ASSERT_FALSE(added.is_null());
+	EXPECT_EQ(searchId, added["data"]["search_id"]);
+	EXPECT_EQ(tth, added["data"]["result"]["id"]);
+	EXPECT_EQ("linux iso v1.iso", added["data"]["result"]["name"]);
+	EXPECT_EQ("/Share/Linux ISO/linux iso v1.iso", added["data"]["result"]["path"]);
+	EXPECT_EQ(tth, added["data"]["result"]["tth"]);
+	EXPECT_EQ(1000, added["data"]["result"]["size"]);
+	EXPECT_EQ(1, added["data"]["result"]["hits"]);
+	EXPECT_EQ("2/3", added["data"]["result"]["slots"]["str"]);
+	EXPECT_EQ("file", added["data"]["result"]["type"]["id"]);
+	EXPECT_EQ("alice", added["data"]["result"]["users"]["user"]["nicks"]);
+	auto userResult = s.event("search_user_result");
+	ASSERT_FALSE(userResult.is_null());
+	EXPECT_EQ(tth, userResult["data"]["parent_id"]);
+	EXPECT_EQ("192.0.2.5", userResult["data"]["result"]["ip"]["ip"]);
+	EXPECT_EQ("alice", userResult["data"]["result"]["user"]["nicks"]);
+
+	result(bob.user, "Music\\linux iso v1.iso", 1000, searchId);
+	auto updated = s.event("search_result_updated");
+	ASSERT_FALSE(updated.is_null());
+	EXPECT_EQ(tth, updated["data"]["result"]["id"]);
+	EXPECT_EQ(2, updated["data"]["result"]["hits"]);
+	EXPECT_EQ("4/6", updated["data"]["result"]["slots"]["str"]);
+
+	// A directory of its own, found by name
+	result(alice.user, "Share\\Linux ISO\\", 0, searchId, SearchResult::TYPE_DIRECTORY);
+	auto dirAdded = s.event("search_result_added");
+	ASSERT_FALSE(dirAdded.is_null());
+	EXPECT_EQ("Linux ISO", dirAdded["data"]["result"]["name"]);
+	EXPECT_EQ("directory", dirAdded["data"]["result"]["type"]["id"]);
+	EXPECT_EQ("/Share/Linux ISO/", dirAdded["data"]["result"]["path"]);
+	const string dirId = dirAdded["data"]["result"]["id"];
+
+	auto results = s.call("GET", path + "/results/0/10");
+	ASSERT_EQ(200, results["code"]);
+	ASSERT_EQ(2u, results["data"].size());
+	EXPECT_EQ(2, s.call("GET", path)["data"]["result_count"]);
+	auto one = s.call("GET", path + "/results/" + tth);
+	ASSERT_EQ(200, one["code"]);
+	EXPECT_EQ(2, one["data"]["hits"]);
+	auto children = s.call("GET", path + "/results/" + tth + "/children");
+	ASSERT_EQ(200, children["code"]);
+	ASSERT_EQ(2u, children["data"].size());
+	EXPECT_EQ(404, s.call("GET", path + "/results/" + testTTH('Q'))["code"]);
+	EXPECT_EQ(404, s.call("GET", "search/99999/results/0/10")["code"]);
+	EXPECT_EQ(501, s.call("POST", path + "/user_search", { { "user", { { "cid", alice.user->getCID().toBase32() }, { "hub_url", "dchub://127.0.0.1:1" } } }, { "query", { { "pattern", "a" } } } })["code"]);
+
+	// Downloading a result queues the file with the users that have it as sources
+	const auto downloadDir = base / "search-downloads";
+	std::filesystem::create_directories(downloadDir);
+	auto download = s.call("POST", path + "/results/" + tth + "/download", { { "target_directory", downloadDir.u8string() }, { "priority", 5 } });
+	ASSERT_EQ(200, download["code"]) << download.dump();
+	const int bundleId = download["data"]["bundle_info"]["id"];
+	EXPECT_FALSE(download["data"]["bundle_info"]["merged"].get<bool>());
+	auto bundle = s.call("GET", "queue/bundles/" + std::to_string(bundleId));
+	ASSERT_EQ(200, bundle["code"]);
+	EXPECT_EQ("linux iso v1.iso", bundle["data"]["name"]);
+	EXPECT_EQ(5, bundle["data"]["priority"]["id"]);
+	EXPECT_EQ(2, bundle["data"]["sources"]["total"]);
+	EXPECT_EQ(422, s.call("POST", path + "/results/" + tth + "/download", { { "target_directory", "relative" } })["code"]);
+	EXPECT_EQ(404, s.call("POST", path + "/results/" + testTTH('Q') + "/download", json::object())["code"]);
+	// The result is a dupe of what is queued now
+	auto queuedResult = s.call("GET", path + "/results/" + tth);
+	EXPECT_TRUE(queuedResult["data"]["dupe"].is_null());
+	auto dirDownload = s.call("POST", path + "/results/" + dirId + "/download", { { "target_directory", downloadDir.u8string() } });
+	ASSERT_EQ(200, dirDownload["code"]) << dirDownload.dump();
+	EXPECT_TRUE(dirDownload["data"]["directory_download_ids"].is_array());
+
+	// A new search starts over
+	EXPECT_EQ(200, s.call("POST", path + "/hub_search", { { "query", { { "pattern", "other" } } } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["result_count"] == 0; }));
+
+	// Search types
+	auto types = s.call("GET", "search/types");
+	ASSERT_EQ(200, types["code"]);
+	ASSERT_GE(types["data"].size(), 6u);
+	EXPECT_EQ("audio", types["data"][0]["id"]);
+	EXPECT_TRUE(types["data"][0]["default_type"].get<bool>());
+	EXPECT_EQ(200, s.call("GET", "search/types/video")["code"]);
+	EXPECT_EQ(404, s.call("GET", "search/types/nothing")["code"]);
+	auto addedType = s.call("POST", "search/types", { { "name", "Pictures of cats" }, { "extensions", json::array({ "jpg", "png" }) } });
+	ASSERT_EQ(200, addedType["code"]) << addedType.dump();
+	EXPECT_EQ("Pictures of cats", addedType["data"]["name"]);
+	EXPECT_FALSE(addedType["data"]["default_type"].get<bool>());
+	const string typeId = addedType["data"]["id"];
+	EXPECT_FALSE(s.event("search_types_updated").is_null());
+	EXPECT_EQ(400, s.call("POST", "search/types", { { "name", "Pictures of cats" }, { "extensions", json::array({ "gif" }) } })["code"]);
+	EXPECT_EQ(400, s.call("POST", "search/types", { { "name", "Audio" }, { "extensions", json::array({ "gif" }) } })["code"]);
+	auto changed = s.call("PATCH", "search/types/" + typeId, { { "extensions", json::array({ "gif" }) } });
+	ASSERT_EQ(200, changed["code"]);
+	EXPECT_EQ(json::array({ "gif" }), changed["data"]["extensions"]);
+	EXPECT_EQ(204, s.call("DELETE", "search/types/" + typeId)["code"]);
+	EXPECT_EQ(404, s.call("GET", "search/types/" + typeId)["code"]);
+	EXPECT_EQ(400, s.call("DELETE", "search/types/audio")["code"]);
+
+	// A search by a type that is known
+	EXPECT_EQ(200, s.call("POST", path + "/hub_search", { { "query", { { "pattern", "movie" }, { "file_type", "video" } } } })["code"]);
+
+	// Permissions: searching needs its own, and the types can be read by anyone
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/search/types", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/search", "{}", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/search/types", json({ { "name", "x" }, { "extensions", json::array({ "x" }) } }).dump(), bearer(viewer)).status);
+
+	// Removing the search ends it; so does the end of the session that made it
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	auto removed = s.event("search_instance_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(id, removed["data"]["id"]);
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+	EXPECT_EQ(404, s.call("DELETE", path)["code"]);
+
+	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, view_files_are_downloaded_listed_served_and_removed) {
+	addUser("viewer", "viewer-password", { "view_file_view" });
+	addUser("nobody", "nobody-password", { "queue_view" });
+	ConnectionManager::newInstance();
+	DownloadManager::newInstance();
+	std::shared_ptr<void> connections(nullptr, [](void*) {
+		WebServerManager::getInstance()->stop();
+		DownloadManager::deleteInstance();
+		ConnectionManager::deleteInstance();
+	});
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "view_file_created", "view_file_added", "view_file_removed", "view_file_updated", "view_file_finished" }) {
+		ASSERT_EQ(204, s.call("POST", string("view_files/listeners/") + name)["code"]);
+	}
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->fire(ClientListener::Connected(), client);
+	auto alice = ClientManager::getInstance()->findLegacyUser("alice");
+	ASSERT_TRUE(alice.user);
+	const json user = { { "cid", alice.user->getCID().toBase32() }, { "hub_url", "dchub://127.0.0.1:1" } };
+
+	EXPECT_TRUE(s.call("GET", "view_files")["data"].empty());
+	EXPECT_EQ(422, s.call("POST", "view_files", json::object())["code"]);
+	EXPECT_EQ(422, s.call("POST", "view_files", { { "tth", "short" }, { "name", "a.txt" }, { "size", 5 }, { "user", user } })["code"]);
+	EXPECT_EQ(404, s.call("GET", "view_files/" + testTTH('V'))["code"]);
+	// Nothing of that hash is shared
+	EXPECT_EQ(400, s.call("POST", "view_files/" + testTTH('V'))["code"]);
+
+	const string tth = testTTH('V');
+	auto added = s.call("POST", "view_files", { { "tth", tth }, { "name", "notes.txt" }, { "size", 11 }, { "user", user }, { "text", true } });
+	ASSERT_EQ(200, added["code"]) << added.dump();
+	EXPECT_EQ(tth, added["data"]["id"]);
+	EXPECT_EQ("notes.txt", added["data"]["name"]);
+	EXPECT_TRUE(added["data"]["text"].get<bool>());
+	EXPECT_FALSE(added["data"]["read"].get<bool>());
+	EXPECT_FALSE(added["data"]["content_ready"].get<bool>());
+	EXPECT_EQ("text/plain; charset=utf-8", added["data"]["mime_type"]);
+	EXPECT_EQ("download_pending", added["data"]["download_state"]["id"]);
+	EXPECT_EQ(tth, s.event("view_file_added")["data"]["id"]);
+	EXPECT_EQ(tth, s.event("view_file_created")["data"]["id"]);
+	EXPECT_EQ(400, s.call("POST", "view_files", { { "tth", tth }, { "name", "notes.txt" }, { "size", 11 }, { "user", user } })["code"]);
+	ASSERT_EQ(1u, s.call("GET", "view_files")["data"].size());
+
+	// The content is not there yet
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto admin = token("admin", "secret-password");
+	EXPECT_EQ(404, http(h, "GET", "/view/" + tth + "?auth_token=" + admin).status);
+
+	// The queue finishes the download
+	string target;
+	QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+		for(const auto& i: queue) {
+			if(i.second->isSet(QueueItem::FLAG_CLIENT_VIEW)) {
+				target = i.second->getTarget();
+				File::ensureDirectory(target);
+				{ std::ofstream(std::filesystem::u8path(target), std::ios::binary) << "hello world"; }
+				QueueManager::getInstance()->fire(QueueManagerListener::Finished(), i.second, Util::getFilePath(target), 0);
+				QueueManager::getInstance()->fire(QueueManagerListener::Removed(), i.second);
+			}
+		}
+	});
+	ASSERT_FALSE(target.empty());
+	auto finished = s.event("view_file_finished");
+	ASSERT_FALSE(finished.is_null());
+	EXPECT_EQ(tth, finished["data"]["id"]);
+	EXPECT_TRUE(finished["data"]["content_ready"].get<bool>());
+	EXPECT_EQ("downloaded", finished["data"]["download_state"]["id"]);
+	auto got = s.call("GET", "view_files/" + tth);
+	ASSERT_EQ(200, got["code"]);
+	EXPECT_TRUE(got["data"]["content_ready"].get<bool>());
+
+	// ... and the content is served to whoever may view files
+	auto content = http(h, "GET", "/view/" + tth + "?auth_token=" + admin);
+	EXPECT_EQ(200, content.status);
+	EXPECT_EQ("hello world", content.raw);
+	EXPECT_NE(string::npos, content.head.find("text/plain"));
+	auto part = http(h, "GET", "/view/" + tth + "?auth_token=" + admin, "", "Range: bytes=6-\r\n");
+	EXPECT_EQ(206, part.status);
+	EXPECT_EQ("world", part.raw);
+	EXPECT_EQ(200, http(h, "GET", "/view/" + tth, "", bearer(admin)).status);
+	EXPECT_EQ(200, http(h, "GET", "/view/" + tth + "?auth_token=" + token("viewer", "viewer-password")).status);
+	EXPECT_EQ(401, http(h, "GET", "/view/" + tth).status);
+	EXPECT_EQ(401, http(h, "GET", "/view/" + tth + "?auth_token=nonsense").status);
+	EXPECT_EQ(401, http(h, "GET", "/view/" + tth + "?auth_token=" + token("nobody", "nobody-password")).status);
+	EXPECT_EQ(400, http(h, "GET", "/view/not-a-hash?auth_token=" + admin).status);
+	EXPECT_EQ(404, http(h, "GET", "/view/" + testTTH('Z') + "?auth_token=" + admin).status);
+	EXPECT_EQ(405, http(h, "POST", "/view/" + tth + "?auth_token=" + admin).status);
+
+	// Read marks
+	EXPECT_EQ(204, s.call("POST", "view_files/" + tth + "/read")["code"]);
+	auto readEvent = s.event("view_file_updated");
+	ASSERT_FALSE(readEvent.is_null());
+	EXPECT_TRUE(s.call("GET", "view_files/" + tth)["data"]["read"].get<bool>());
+
+	// Closing the file removes it and its content
+	EXPECT_EQ(404, s.call("DELETE", "view_files/" + testTTH('Q'))["code"]);
+	EXPECT_EQ(204, s.call("DELETE", "view_files/" + tth)["code"]);
+	auto removed = s.event("view_file_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(tth, removed["data"]["id"]);
+	EXPECT_TRUE(s.call("GET", "view_files")["data"].empty());
+	EXPECT_EQ(404, http(h, "GET", "/view/" + tth + "?auth_token=" + admin).status);
+	EXPECT_FALSE(std::filesystem::exists(std::filesystem::u8path(target)));
+
+	// Permissions
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/view_files", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/view_files", "{}", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/view_files/" + tth, "", bearer(viewer)).status);
+
+	ClientManager::getInstance()->putClient(client);
 }

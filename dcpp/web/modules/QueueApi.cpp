@@ -32,6 +32,7 @@
 #include <dcpp/web/api/Serializer.h>
 #include <dcpp/web/api/Session.h>
 #include <dcpp/web/api/WebUser.h>
+#include <dcpp/web/modules/DownloadUtils.h>
 #include <dcpp/web/modules/FileTypeUtils.h>
 #include <dcpp/web/modules/HubService.h>
 #include <dcpp/web/modules/UserUtils.h>
@@ -41,6 +42,8 @@
 
 namespace dcpp {
 namespace web {
+
+using namespace DownloadUtils;
 
 namespace {
 
@@ -150,69 +153,6 @@ std::string displayName(const QueueFile::Data& d) {
 		}
 	}
 	return Util::getFileName(d.target);
-}
-
-/** The priority a request names: -1 (the default) when it names none. */
-int readPriority(const json& body) {
-	return JsonUtil::getOptionalRangeField<int>("priority", body, false, -1, 6).value_or(-1);
-}
-
-QueueItem::Priority corePriority(int api) {
-	auto p = QueueService::fromApiPriority(api);
-	return p == QueueItem::DEFAULT ? QueueItem::NORMAL : p;
-}
-
-std::string withSeparator(std::string folder) {
-	if(!folder.empty() && folder.back() != PATH_SEPARATOR) {
-		folder += PATH_SEPARATOR;
-	}
-	return folder;
-}
-
-std::string toLocalSeparators(std::string path) {
-	std::replace(path.begin(), path.end(), PATH_SEPARATOR == '\\' ? '/' : '\\', PATH_SEPARATOR);
-	return path;
-}
-
-/** The folder to download to: the request's, or the client's download folder. */
-std::string readTargetDirectory(const json& body, const Session* session) {
-	auto dir = JsonUtil::getOptionalFieldDefault<std::string>("target_directory", body, SETTING(DOWNLOAD_DIRECTORY));
-	ParamMap params;
-	params["username"] = session->getUser()->getUserName();
-	dir = Util::formatParams(dir, params);
-	dir = toLocalSeparators(dir);
-	if(dir.empty()) {
-		JsonUtil::throwError("target_directory", JsonException::ERROR_INVALID, "No download folder is set");
-	}
-	if(!File::isAbsolute(dir)) {
-		JsonUtil::throwError("target_directory", JsonException::ERROR_INVALID, "The target directory must be an absolute path");
-	}
-	return withSeparator(dir);
-}
-
-std::string readTargetName(const json& body) {
-	auto name = JsonUtil::getField<std::string>("target_name", body, false);
-	name = Util::validateFileName(name);
-	if(name.empty() || name == "." || name == "..") {
-		JsonUtil::throwError("target_name", JsonException::ERROR_INVALID, "Invalid name");
-	}
-	return name;
-}
-
-TTHValue readTTH(const json& body, const std::string& field = "tth") {
-	const auto tth = JsonUtil::getField<std::string>(field, body, false);
-	if(!ApiModule::Param::base32(field).matches(tth)) {
-		JsonUtil::throwError(field, JsonException::ERROR_INVALID, "Invalid TTH");
-	}
-	return TTHValue(tth);
-}
-
-QueueManager& queueManager() {
-	auto qm = QueueManager::getInstance();
-	if(!qm) {
-		throw RequestException(status::service_unavailable, "The queue isn't available");
-	}
-	return *qm;
 }
 
 /** Send a search for each of the files' hash to the hubs that are connected; returns how many. */

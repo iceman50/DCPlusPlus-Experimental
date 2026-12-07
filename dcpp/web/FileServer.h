@@ -45,11 +45,19 @@ public:
 
 	static const char* mimeType(const std::string& fileName) noexcept;
 
+	/**
+	 * Answer a GET or HEAD request with the content of a file anywhere on disk (the caller has decided it may
+	 * be read). The type comes from the name, except that what a browser would run (HTML, scripts, SVG, XML)
+	 * is sent as plain text, since the files come from other users and this server's pages must not run them.
+	 */
+	HttpResponse serveLocalFile(const HttpRequest& request, const std::string& path, const std::string& name) const;
+
 	/** A path piece that Windows treats as a device (CON, NUL, COM1...) or that ends in a dot or space. */
 	static bool isReservedName(const std::string& segment) noexcept;
 
 private:
 	HttpResponse serveFile(const HttpRequest& request, const std::string& root, const std::string& relative, bool noCache) const;
+	static HttpResponse serveFromPath(const HttpRequest& request, const std::string& path, const std::string& name, const char* cacheControl, bool inert);
 
 	mutable std::mutex mutex;
 	std::string resourcePath;

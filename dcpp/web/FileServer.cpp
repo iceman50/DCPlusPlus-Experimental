@@ -238,8 +238,15 @@ HttpResponse FileServer::handle(const HttpRequest& request) const {
 HttpResponse FileServer::serveFile(const HttpRequest& request, const std::string& root, const std::string& relative, bool noCache) const {
 	std::string native = relative;
 	std::replace(native.begin(), native.end(), '/', PATH_SEPARATOR);
-	const auto path = root + native;
+	return serveFromPath(request, root + native, relative, noCache ? "no-store" : "max-age=86400", false);
+}
 
+HttpResponse FileServer::serveLocalFile(const HttpRequest& request, const std::string& path, const std::string& name) const {
+	// The content of a hash never changes, but it may be private to the user.
+	return serveFromPath(request, path, name, "private, max-age=86400", true);
+}
+
+HttpResponse FileServer::serveFromPath(const HttpRequest& request, const std::string& path, const std::string& name, const char* cacheControl, bool inert) {
 	std::string data;
 	try {
 		File f(path, File::READ, File::OPEN);
@@ -263,9 +270,17 @@ HttpResponse FileServer::serveFile(const HttpRequest& request, const std::string
 	}
 
 	HttpResponse r;
-	const auto* type = mimeType(relative);
+	const auto* type = mimeType(name);
+	if(inert && type) {
+		const std::string t(type);
+		if(t.compare(0, 9, "text/html") == 0 || t.compare(0, 8, "text/xml") == 0 || t.find("javascript") != std::string::npos ||
+			t.find("svg") != std::string::npos || t.find("manifest") != std::string::npos || t.find("wasm") != std::string::npos)
+		{
+			type = "text/plain; charset=utf-8";
+		}
+	}
 	r.addHeader("Content-Type", type ? type : "application/octet-stream");
-	r.addHeader("Cache-Control", noCache ? "no-store" : "max-age=86400");
+	r.addHeader("Cache-Control", cacheControl);
 	r.addHeader("Accept-Ranges", "bytes");
 
 	int64_t start = 0, end = 0;

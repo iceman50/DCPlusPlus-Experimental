@@ -30,6 +30,8 @@
 #include <dcpp/web/modules/HubService.h>
 #include <dcpp/web/modules/PrivateChatService.h>
 #include <dcpp/web/modules/QueueService.h>
+#include <dcpp/web/modules/SearchService.h>
+#include <dcpp/web/modules/ViewFileService.h>
 #include <dcpp/web/modules/TransferService.h>
 #include <dcpp/web/server/TaskPool.h>
 #include <dcpp/web/server/Timer.h>
@@ -101,6 +103,8 @@ public:
 	FavoriteHubService& getFavoriteHubs() noexcept { return favoriteHubs; }
 	TransferService& getTransfers() noexcept { return transfers; }
 	QueueService& getQueue() noexcept { return queue; }
+	SearchService& getSearch() noexcept { return search; }
+	ViewFileService& getViewFiles() noexcept { return viewFiles; }
 	HubService& getHubService() noexcept { return hubService; }
 	PrivateChatService& getPrivateChatService() noexcept { return privateChats; }
 
@@ -183,6 +187,8 @@ private:
 	void on(TimerManagerListener::Second, uint64_t tick) noexcept override;
 
 	HttpResponse handleApiHttp(const HttpRequest& request, const ConnectionInfo& info);
+	/** The content of a viewed file (or a shared one) by its hash, at /view/<tth>. */
+	HttpResponse handleViewHttp(const HttpRequest& request, const ConnectionInfo& info);
 	void handleSocketRequest(const std::shared_ptr<WebSocketConnection>& socket, const std::string& text);
 	static void sendSocketResponse(const std::shared_ptr<WebSocketConnection>& socket, int callbackId, int code, const json& data, const json& error);
 	int routeAuthRequest(RouterRequest& request);
@@ -203,6 +209,8 @@ private:
 	PrivateChatService privateChats;
 	TransferService transfers;
 	QueueService queue;
+	SearchService search;
+	ViewFileService viewFiles;
 	TaskPool pool;
 	TimerService timers;
 	WebServer server;

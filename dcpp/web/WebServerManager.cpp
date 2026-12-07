@@ -45,6 +45,33 @@ bool isApiPath(const std::string& path) {
 	return path.compare(0, 4, "/api") == 0 && (path.size() == 4 || path[4] == '/');
 }
 
+bool isViewPath(const std::string& path) {
+	return path.compare(0, 6, "/view/") == 0;
+}
+
+// The value of a query parameter (percent-decoded), or an empty string.
+std::string queryParam(const std::string& query, const std::string& name) {
+	size_t pos = 0;
+	while(pos <= query.size()) {
+		auto end = query.find('&', pos);
+		if(end == std::string::npos) {
+			end = query.size();
+		}
+
+		const auto pair = query.substr(pos, end - pos);
+		const auto eq = pair.find('=');
+		if(eq != std::string::npos && pair.compare(0, eq, name) == 0) {
+			std::string value;
+			if(percentDecode(pair.substr(eq + 1), value, true)) {
+				return value;
+			}
+			return std::string();
+		}
+		pos = end + 1;
+	}
+	return std::string();
+}
+
 HttpResponse jsonError(int status, const std::string& message) {
 	HttpResponse r;
 	r.status = status;
@@ -90,7 +117,7 @@ private:
 	WebServerManager& manager;
 };
 
-WebServerManager::WebServerManager() : userManager(this), hubService(this), favoriteHubs(this), privateChats(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
+WebServerManager::WebServerManager() : userManager(this), hubService(this), favoriteHubs(this), privateChats(this), search(this), viewFiles(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
 	watcher(new SessionWatcher(*this)) {
 	userManager.addListener(watcher.get());
 
@@ -294,6 +321,8 @@ bool WebServerManager::start() {
 	favoriteHubs.start();
 	transfers.start();
 	queue.start();
+	search.start();
+	viewFiles.start();
 	privateChats.start();
 	{
 		std::string where;
@@ -337,6 +366,8 @@ void WebServerManager::stop() {
 	log("Web server stopped", LogMessage::SEV_INFO);
 	eventLog.stop();
 	privateChats.stop();
+	viewFiles.stop();
+	search.stop();
 	queue.stop();
 	transfers.stop();
 	favoriteHubs.stop();
@@ -464,8 +495,68 @@ size_t WebServerManager::maxBodySize(const HttpRequest& request) {
 
 HttpResponse WebServerManager::handleHttp(const HttpRequest& request, const ConnectionInfo& info) {
 	const bool api = isApiPath(request.path);
-	auto response = api ? handleApiHttp(request, info) : fileServer.handle(request);
+	auto response = api ? handleApiHttp(request, info) : isViewPath(request.path) ? handleViewHttp(request, info) : fileServer.handle(request);
 	addSecurityHeaders(response, api);
+	return response;
+}
+
+HttpResponse WebServerManager::handleViewHttp(const HttpRequest& request, const ConnectionInfo& info) {
+	const auto text = [](int code, const std::string& message) {
+		HttpResponse r;
+		r.status = code;
+		r.addHeader("Content-Type", "text/plain; charset=utf-8");
+		r.addHeader("Cache-Control", "no-store");
+		r.body = message;
+		return r;
+	};
+
+	if(request.method != "GET" && request.method != "HEAD") {
+		auto r = text(405, "Method not allowed");
+		r.addHeader("Allow", "GET, HEAD");
+		return r;
+	}
+
+	// The page that shows the file has no way to add a header to an image or a video, so the token may be in the address.
+	SessionPtr session;
+	{
+		const auto& xAuthorization = request.header("X-Authorization");
+		const auto& authorization = xAuthorization.empty() ? request.header("Authorization") : xAuthorization;
+		try {
+			if(!authorization.empty()) {
+				session = userManager.parseHttpSession(authorization, info.ip);
+			} else {
+				const auto token = queryParam(request.query, "auth_token");
+				if(!token.empty()) {
+					session = userManager.getSession(token);
+				}
+			}
+		} catch(const std::exception&) {
+			session.reset();
+		}
+	}
+
+	if(!session || !session->getUser()->hasPermission(Access::VIEW_FILES_VIEW)) {
+		return text(status::unauthorized, "Not authorized");
+	}
+
+	if(session->getSessionType() != Session::TYPE_BASIC_AUTH && (session->getSessionType() == Session::TYPE_SECURE) != info.secure) {
+		return text(status::not_acceptable, "Protocol mismatch");
+	}
+	session->updateActivity();
+
+	auto tth = request.path.substr(6);
+	tth = tth.substr(0, tth.find('/'));
+	if(!ApiModule::Param::base32("tth").matches(tth)) {
+		return text(status::bad_request, "Invalid TTH");
+	}
+
+	const auto path = viewFiles.getContentPath(TTHValue(tth));
+	if(path.empty()) {
+		return text(status::not_found, "No viewable file matching the TTH " + tth + " was found");
+	}
+
+	auto response = fileServer.serveLocalFile(request, path, Util::getFileName(path));
+	response.addHeader("Content-Disposition", "inline");
 	return response;
 }
 

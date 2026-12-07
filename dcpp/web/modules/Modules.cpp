@@ -29,6 +29,7 @@
 #include <dcpp/web/modules/HubApi.h>
 #include <dcpp/web/modules/PrivateChatApi.h>
 #include <dcpp/web/modules/QueueApi.h>
+#include <dcpp/web/modules/SearchApi.h>
 #include <dcpp/web/modules/SessionApi.h>
 #include <dcpp/web/modules/SettingApi.h>
 #include <dcpp/web/modules/ShareApi.h>
@@ -37,6 +38,7 @@
 #include <dcpp/web/modules/SystemApi.h>
 #include <dcpp/web/modules/TransferApi.h>
 #include <dcpp/web/modules/UserApi.h>
+#include <dcpp/web/modules/ViewFileApi.h>
 #include <dcpp/web/modules/WebUserApi.h>
 
 namespace dcpp {
@@ -62,6 +64,7 @@ void registerModules(WebServerManager& manager) {
 	add<HubApi>(manager, "hubs");
 	add<PrivateChatApi>(manager, "private_chat");
 	add<QueueApi>(manager, "queue");
+	add<SearchApi>(manager, "search");
 	add<SessionApi>(manager, "sessions");
 	add<SettingApi>(manager, "settings");
 	add<ShareApi>(manager, "share");
@@ -70,6 +73,7 @@ void registerModules(WebServerManager& manager) {
 	add<SystemApi>(manager, "system");
 	add<TransferApi>(manager, "transfers");
 	add<UserApi>(manager, "users");
+	add<ViewFileApi>(manager, "view_files");
 	add<WebUserApi>(manager, "web_users");
 }
 
