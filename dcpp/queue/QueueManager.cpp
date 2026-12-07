@@ -581,6 +581,13 @@ string QueueManager::getListPath(const HintedUser& user) {
 	return checkTarget(Util::getListPath() + nick + user.user->getCID().toBase32(), /*checkExistence*/ false);
 }
 
+string QueueManager::getPartialListTarget(const HintedUser& user, const string& dir) {
+	// Partial lists are independent priority-lane requests. Sharing the
+	// full-list target would merge them into a regular transfer and make
+	// browsing wait for an unrelated full list to finish.
+	return getListPath(user) + ".partial[" + Util::cleanPathChars(dir) + "]";
+}
+
 void QueueManager::add(const string& aTarget, int64_t aSize, const TTHValue& root, const HintedUser& aUser,
 	int aFlags /* = 0 */, bool addBad /* = true */)
 {
@@ -686,13 +693,7 @@ void QueueManager::addFile(const string& aTarget, int64_t aSize, const TTHValue&
 	string target;
 	string tempTarget;
 	if((aFlags & QueueItem::FLAG_USER_LIST) == QueueItem::FLAG_USER_LIST) {
-		target = getListPath(aUser);
-		if(aFlags & QueueItem::FLAG_PARTIAL_LIST) {
-			// Partial lists are independent priority-lane requests. Sharing the
-			// full-list target would merge them into a regular transfer and make
-			// browsing wait for an unrelated full list to finish.
-			target += ".partial[" + Util::cleanPathChars(aTarget) + "]";
-		}
+		target = (aFlags & QueueItem::FLAG_PARTIAL_LIST) ? getPartialListTarget(aUser, aTarget) : getListPath(aUser);
 		tempTarget = aTarget;
 	} else {
 		target = checkTarget(aTarget, /*checkExistence*/ true);
@@ -1289,6 +1290,10 @@ void QueueManager::putDownload(Download* aDownload, bool finished) noexcept {
 		} else { // Finished
 			if(d->getType() == Transfer::TYPE_PARTIAL_LIST) {
 				userQueue.remove(q);
+				if(q->isSet(QueueItem::FLAG_BACKGROUND_LIST)) {
+					// Before Removed below, so the one who asked can tell a list that arrived from one that failed.
+					fire(QueueManagerListener::BackgroundPartialList(), d->getHintedUser(), d->getPFS(), q->getTempTarget());
+				}
 				if(q->isSet(QueueItem::FLAG_DIRECTORY_DOWNLOAD) || q->isSet(QueueItem::FLAG_MATCH_QUEUE) ||
 					q->isSet(QueueItem::FLAG_DEFERRED_FULL_LIST))
 				{
@@ -1301,7 +1306,10 @@ void QueueManager::putDownload(Download* aDownload, bool finished) noexcept {
 						| (q->isSet(QueueItem::FLAG_MATCH_QUEUE) ? QueueItem::FLAG_MATCH_QUEUE : 0)
 						| (q->isSet(QueueItem::FLAG_CLIENT_VIEW) ? QueueItem::FLAG_CLIENT_VIEW : 0)
 						| (q->isSet(QueueItem::FLAG_DEFERRED_FULL_LIST) ? QueueItem::FLAG_DEFERRED_FULL_LIST : 0);
-				} else {
+				} else if(!q->isSet(QueueItem::FLAG_BACKGROUND_LIST) || q->isSet(QueueItem::FLAG_CLIENT_VIEW)) {
+					// A background list opens no window. (When a window asked for the same folder at the same moment
+					// the two requests were one: it only gets its list if it asked to view it. Choosing the folder
+					// again asks again.)
 					fire(QueueManagerListener::PartialList(), d->getHintedUser(), d->getPFS());
 				}
 				fire(QueueManagerListener::Removed(), q);

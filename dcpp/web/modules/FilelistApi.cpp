@@ -18,6 +18,8 @@
 #include "stdinc.h"
 #include <dcpp/web/modules/FilelistApi.h>
 
+#include <dcpp/hub/ClientManager.h>
+#include <dcpp/user/OnlineUser.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/web/WebServerManager.h>
 #include <dcpp/web/api/CoreCall.h>
@@ -53,6 +55,21 @@ std::string lastDirectory(const std::string& adcPath) {
 	const auto end = adcPath.size() - 1;
 	const auto start = adcPath.rfind('/', end - 1);
 	return adcPath.substr(start + 1, end - start - 1);
+}
+
+/** What a partial list says about the share it is part of: what the user's hub says about them. */
+void partialTotals(const FilelistEntry::Ptr& entry, int64_t& size, int64_t& files) {
+	size = 0;
+	files = 0;
+	const auto user = entry->getUser();
+	if(!user.user) {
+		return;
+	}
+
+	for(const auto& id: ClientManager::getInstance()->getIdentities(user.user)) {
+		size = std::max(size, id.getBytesShared());
+		files = std::max(files, Util::toInt64(id.get("SF")));
+	}
 }
 
 const char* downloadStateId(FilelistDirectoryDownload::State state) {
@@ -181,6 +198,20 @@ int FilelistSessionApi::handleChangeDirectory(ApiRequest& request) {
 	const auto path = readAdcDirectory(body, "list_path", true);
 	const auto reload = JsonUtil::getOptionalFieldDefault<bool>("reload", body, false);
 
+	if(entry->isPartial()) {
+		// The folder may have to be asked from the user: that is done where the queue is used.
+		return answerFromCore(request, [this, keep = request.getSession(), path, reload]() -> json {
+			try {
+				if(!getService().changeDirectory(entry, path, reload)) {
+					throw RequestException(status::not_found, "The file list has no directory " + path);
+				}
+			} catch(const Exception& e) {
+				throw RequestException(status::bad_request, e.getError());
+			}
+			return nullptr;
+		});
+	}
+
 	if(!getService().changeDirectory(entry, path, reload)) {
 		throw RequestException(status::not_found, "The file list has no directory " + path);
 	}
@@ -196,8 +227,9 @@ int FilelistSessionApi::handleGetItems(ApiRequest& request) {
 	const auto start = request.getRangeParam("start_pos");
 	const auto count = request.getRangeParam("max_count");
 
+	// A partial list that asks for another folder still shows the one it has.
 	const auto location = entry->getLocation();
-	if(!entry->isLoaded() || !location) {
+	if(!location || (!entry->isLoaded() && !entry->isPartial())) {
 		throw RequestException(status::service_unavailable, "Filelist has not finished loading yet");
 	}
 
@@ -211,7 +243,7 @@ int FilelistSessionApi::handleGetItems(ApiRequest& request) {
 }
 
 int FilelistSessionApi::handleGetItem(ApiRequest& request) {
-	if(!entry->isLoaded()) {
+	if(!entry->hasLocation()) {
 		throw RequestException(status::service_unavailable, "Filelist has not finished loading yet");
 	}
 
@@ -326,14 +358,20 @@ json FilelistApi::serializeLocation(const FilelistEntry::Ptr& entry) {
 
 json FilelistApi::serializeList(const FilelistEntry::Ptr& entry) {
 	const auto user = entry->getUser();
+	int64_t totalSize = entry->getTotalSize();
+	int64_t totalFiles = entry->getTotalFiles();
+	if(entry->isPartial()) {
+		partialTotals(entry, totalSize, totalFiles);
+	}
+
 	return {
 		{ "id", entry->getId() },
 		{ "user", UserUtils::serializeHintedUser(user.user, user.hint) },
 		{ "state", serializeState(entry) },
 		{ "location", serializeLocation(entry) },
-		{ "partial_list", false },
-		{ "total_files", entry->getTotalFiles() },
-		{ "total_size", entry->getTotalSize() },
+		{ "partial_list", entry->isPartial() },
+		{ "total_files", totalFiles },
+		{ "total_size", totalSize },
 		{ "read", entry->isRead() },
 		{ "share_profile", entry->isOwn() ? ShareProfileApi::serializeProfileSimple() : json() }
 	};

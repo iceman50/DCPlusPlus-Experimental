@@ -151,6 +151,8 @@ public:
 	void saveQueue(bool force = false) noexcept;
 
 	string getListPath(const HintedUser& user);
+	/** Where the queue keeps the request for a folder of a user's list (a partial list), the same one addList(..., FLAG_PARTIAL_LIST, dir) makes. */
+	string getPartialListTarget(const HintedUser& user, const string& dir);
 	void noDeleteFileList(const string& path);
 
 	bool hasRunning(void) const {

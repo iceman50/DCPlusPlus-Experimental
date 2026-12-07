@@ -87,7 +87,13 @@ public:
 		FLAG_DEFERRED_FULL_LIST = 0x800,
 
 		/** The received XML list is retained as a validated Zstandard frame. */
-		FLAG_XML_ZSTLIST = 0x1000
+		FLAG_XML_ZSTLIST = 0x1000,
+
+		/**
+		 * A list the web interface asked for and shows itself (used with USER_LIST and PARTIAL_LIST): the
+		 * client opens no window for it and tells the web interface through BackgroundPartialList.
+		 */
+		FLAG_BACKGROUND_LIST = 0x2000
 	};
 
 	class Source : public Flags {

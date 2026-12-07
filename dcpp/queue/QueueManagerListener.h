@@ -55,6 +55,9 @@ public:
 	typedef X<16> CRCFailed;
 	typedef X<17> CRCChecked;
 
+	/** A partial file list that was requested with FLAG_BACKGROUND_LIST arrived: user, the XML, the folder that was asked for. */
+	typedef X<18> BackgroundPartialList;
+
 	virtual void on(Added, QueueItem*) noexcept { }
 	virtual void on(Finished, QueueItem*, const string&, int64_t) noexcept { }
 	virtual void on(Removed, QueueItem*) noexcept { }
@@ -76,6 +79,8 @@ public:
 
 	virtual void on(CRCFailed, Download*, const string&) noexcept { }
 	virtual void on(CRCChecked, Download*) noexcept { } 
+
+	virtual void on(BackgroundPartialList, const HintedUser&, const string&, const string&) noexcept { }
 };
 
 } // namespace dcpp

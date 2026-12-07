@@ -3025,6 +3025,166 @@ TEST_F(webhubs, filelists_are_opened_browsed_downloaded_from_and_closed) {
 	ClientManager::getInstance()->putClient(client);
 }
 
+TEST_F(webhubs, partial_file_lists_are_asked_for_one_folder_at_a_time) {
+	ConnectionManager::newInstance();
+	DownloadManager::newInstance();
+	std::shared_ptr<void> connections(nullptr, [](void*) {
+		WebServerManager::getInstance()->stop();
+		DownloadManager::deleteInstance();
+		ConnectionManager::deleteInstance();
+	});
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->fire(ClientListener::Connected(), client);
+
+	// A user of an ADC hub: a user who is not of an NMDC hub
+	auto adc = ClientManager::getInstance()->getUser(CID::generate());
+	adc->setFlag(User::ONLINE);
+	const string id = adc->getCID().toBase32();
+	const string path = "filelists/" + id;
+	const json adcJson = { { "cid", id }, { "hub_url", "dchub://127.0.0.1:1" } };
+	ASSERT_TRUE(ClientManager::getInstance()->findUser(adc->getCID()));
+	const HintedUser hinted(adc, "dchub://127.0.0.1:1");
+
+	// The requests the client has queued: the folders of the lists asked for, in the form of the queue
+	auto requests = [&] {
+		std::vector<string> found;
+		QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+			for(const auto& i: queue) {
+				if(i.second->isSet(QueueItem::FLAG_USER_LIST) && i.second->isSet(QueueItem::FLAG_PARTIAL_LIST)) {
+					EXPECT_TRUE(i.second->isSet(QueueItem::FLAG_BACKGROUND_LIST));
+					EXPECT_FALSE(i.second->isSet(QueueItem::FLAG_CLIENT_VIEW));
+					found.push_back(Util::toAdcFile(i.second->getTempTarget()));
+				}
+			}
+		});
+		std::sort(found.begin(), found.end());
+		return found;
+	};
+	auto targetOf = [&](const string& base) {
+		string target;
+		QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+			for(const auto& i: queue) {
+				if(i.second->isSet(QueueItem::FLAG_PARTIAL_LIST) && Util::toAdcFile(i.second->getTempTarget()) == base) {
+					target = i.second->getTarget();
+				}
+			}
+		});
+		return target;
+	};
+
+	// The user answers a request: what the queue does when the partial list has come
+	auto answer = [&](const string& base, const string& body) {
+		const auto target = targetOf(base);
+		EXPECT_FALSE(target.empty()) << base;
+		const string xml = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<FileListing Version=\"1\" CID=\"" + id +
+			"\" Base=\"" + base + "\" Generator=\"test\">" + body + "</FileListing>";
+		QueueManager::getInstance()->fire(QueueManagerListener::BackgroundPartialList(), hinted, xml, Util::toNmdcFile(base));
+		QueueManager::getInstance()->remove(target);
+	};
+
+	const string tthA = testTTH('A'), tthB = testTTH('B');
+
+	// Opening asks for the folder only
+	auto opened = s.call("POST", "filelists", { { "user", adcJson }, { "directory", "/Music/" } });
+	ASSERT_EQ(200, opened["code"]) << opened.dump();
+	EXPECT_TRUE(opened["data"]["partial_list"].get<bool>());
+	EXPECT_EQ("download_pending", opened["data"]["state"]["id"]);
+	EXPECT_TRUE(opened["data"]["location"].is_null());
+	EXPECT_EQ((std::vector<string>{ "/Music/" }), requests());
+	EXPECT_EQ(503, s.call("GET", path + "/items/0/10")["code"]);
+
+	answer("/Music/", "<Directory Name=\"Rock\" Incomplete=\"1\" Size=\"20\" Files=\"1\" Directories=\"0\"/><File Name=\"a.mp3\" Size=\"10\" TTH=\"" + tthA + "\"/>");
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000));
+	EXPECT_TRUE(requests().empty());
+	auto loaded = s.call("GET", path);
+	EXPECT_EQ("/Music/", loaded["data"]["location"]["path"]);
+	auto items = s.call("GET", path + "/items/0/10");
+	ASSERT_EQ(200, items["code"]) << items.dump();
+	ASSERT_EQ(2u, items["data"]["items"].size());
+	EXPECT_EQ("Rock", items["data"]["items"][0]["name"]);
+	EXPECT_EQ(20, items["data"]["items"][0]["size"]);
+	EXPECT_FALSE(items["data"]["items"][0]["complete"].get<bool>());
+	EXPECT_EQ("a.mp3", items["data"]["items"][1]["name"]);
+
+	// A folder the list knows without its content is shown at once and asked for
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Music/Rock/" } })["code"]);
+	EXPECT_EQ("/Music/Rock/", s.call("GET", path)["data"]["location"]["path"]);
+	EXPECT_EQ("loading", s.call("GET", path)["data"]["state"]["id"]);
+	EXPECT_EQ((std::vector<string>{ "/Music/Rock/" }), requests());
+	// Asking again does not queue it twice
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Music/Rock/" } })["code"]);
+	EXPECT_EQ(1u, requests().size());
+	answer("/Music/Rock/", "<File Name=\"b.mp3\" Size=\"30\" TTH=\"" + tthB + "\"/>");
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000));
+	items = s.call("GET", path + "/items/0/10");
+	ASSERT_EQ(200, items["code"]) << items.dump();
+	EXPECT_EQ("/Music/Rock/", items["data"]["list_path"]);
+	ASSERT_EQ(1u, items["data"]["items"].size());
+	EXPECT_EQ("b.mp3", items["data"]["items"][0]["name"]);
+
+	// A folder that is read is not asked for again, unless the client asks for it to be reloaded
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Music/Rock/" } })["code"]);
+	EXPECT_TRUE(requests().empty());
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Music/Rock/" }, { "reload", true } })["code"]);
+	EXPECT_EQ((std::vector<string>{ "/Music/Rock/" }), requests());
+	answer("/Music/Rock/", "<File Name=\"b.mp3\" Size=\"30\" TTH=\"" + tthB + "\"/><File Name=\"c.mp3\" Size=\"40\" TTH=\"" + tthA + "\"/>");
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path + "/items/0/10")["data"]["items"].size() == 2; }, 10000));
+
+	// A folder the list does not know is shown when it has come
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Other/" } })["code"]);
+	EXPECT_EQ("/Music/Rock/", s.call("GET", path)["data"]["location"]["path"]);
+	EXPECT_EQ((std::vector<string>{ "/Other/" }), requests());
+	answer("/Other/", "<File Name=\"o.txt\" Size=\"1\" TTH=\"" + tthA + "\"/>");
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["location"]["path"] == "/Other/"; }, 10000));
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000));
+
+	// A folder the user will not send: the list stays as it was
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Gone/" } })["code"]);
+	EXPECT_EQ("loading", s.call("GET", path)["data"]["state"]["id"]);
+	const auto gone = targetOf("/Gone/");
+	ASSERT_FALSE(gone.empty());
+	QueueManager::getInstance()->remove(gone);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000));
+	EXPECT_EQ("/Other/", s.call("GET", path)["data"]["location"]["path"]);
+
+	// A user who is offline is not asked for more
+	adc->unsetFlag(User::ONLINE);
+	EXPECT_EQ(400, s.call("POST", path + "/directory", { { "list_path", "/Music/" }, { "reload", true } })["code"]);
+	EXPECT_TRUE(requests().empty());
+	adc->setFlag(User::ONLINE);
+
+	// Closing takes back the folders that are still asked for
+	ASSERT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/Later/" } })["code"]);
+	EXPECT_EQ(1u, requests().size());
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	EXPECT_TRUE(requests().empty());
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+
+	// A list whose first folder does not come has failed
+	opened = s.call("POST", "filelists", { { "user", adcJson }, { "directory", "/" } });
+	ASSERT_EQ(200, opened["code"]) << opened.dump();
+	EXPECT_EQ((std::vector<string>{ "/" }), requests());
+	const auto first = targetOf("/");
+	ASSERT_FALSE(first.empty());
+	QueueManager::getInstance()->remove(first);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "download_failed"; }, 10000));
+
+	// What can't be read fails the list too
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	opened = s.call("POST", "filelists", { { "user", adcJson }, { "directory", "/" } });
+	ASSERT_EQ(200, opened["code"]) << opened.dump();
+	QueueManager::getInstance()->fire(QueueManagerListener::BackgroundPartialList(), hinted, "this is not a list", string());
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "download_failed"; }, 10000));
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+
+	ClientManager::getInstance()->putClient(client);
+}
+
 TEST_F(webhubs, hooks_let_a_subscriber_stop_or_change_what_a_client_does) {
 	startServer();
 	WsClient s, c;

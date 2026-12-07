@@ -72,7 +72,13 @@ public:
 	int dupe = 0;
 };
 
-/** One open file list: a user's, or this client's own. */
+/**
+ * One open file list: a user's, or this client's own.
+ *
+ * A user's list is either whole (downloaded once and read from disk) or partial (a folder at a time is asked
+ * from the user and merged into the list in memory, so the first folder shows at once). Users of NMDC hubs
+ * only have whole lists.
+ */
 class FilelistEntry {
 public:
 	typedef std::shared_ptr<FilelistEntry> Ptr;
@@ -86,12 +92,14 @@ public:
 		FilelistItem::Ptr directory;
 	};
 
-	FilelistEntry(const HintedUser& user, bool own, std::function<int (const TTHValue&)> dupeFinder);
+	FilelistEntry(const HintedUser& user, bool own, std::function<int (const TTHValue&)> dupeFinder, bool partial = false);
 	~FilelistEntry();
 
 	/** The id in the API: the CID of the user. */
 	const std::string& getId() const noexcept { return id; }
 	bool isOwn() const noexcept { return own; }
+	/** Whether the list is asked from the user a folder at a time. */
+	bool isPartial() const noexcept { return partial; }
 	HintedUser getUser() const;
 	void setUser(const HintedUser& user);
 
@@ -113,6 +121,8 @@ public:
 	void setInitialDirectory(const std::string& path);
 
 	bool isLoaded() const { return getState() == STATE_LOADED; }
+	/** Whether a folder is shown (a partial list is loading again while it asks for another folder, but has one). */
+	bool hasLocation() const;
 	std::optional<Location> getLocation() const;
 	std::vector<FilelistItem::Ptr> getItems() const;
 	FilelistItem::Ptr findItem(uint32_t token) const;
@@ -135,11 +145,53 @@ public:
 	 */
 	bool download(const std::string& adcPath, const std::string& target, bool highPriority, bool& waitsForList);
 
+	// ---- Partial lists
+
+	/** What the list knows of a folder. */
+	enum DirectoryStatus {
+		/** The list has no such folder. */
+		DIRECTORY_MISSING,
+		/** The folder is there, but what it holds is not known yet (or not all of it). */
+		DIRECTORY_INCOMPLETE,
+		DIRECTORY_COMPLETE
+	};
+
+	struct PartialUpdate {
+		/** The folder shown (or its content) changed. */
+		bool shown = false;
+		/** A folder that is still wanted and has to be asked for. */
+		std::string missing;
+	};
+
+	/** Show the folder when the list has it (a partial list may know it without its content). */
+	DirectoryStatus showDirectory(const std::string& adcPath);
+	/**
+	 * Merge a partial list the user sent. The folder that is wanted is shown when it is there; the folder that is
+	 * shown is shown again when it was part of the new data.
+	 * @throws Exception when the data can't be read
+	 */
+	PartialUpdate mergePartial(const std::string& xml);
+
+	/** A folder the client has asked the user for (path "/" separated, "/" at the end) and where the queue keeps the request. */
+	void addRequest(const std::string& adcPath, const std::string& target);
+	/** The user answered; @return false when the folder was not asked for. */
+	bool finishRequest(const std::string& adcPath);
+	/** The queue gave up on a request. @return the folder, empty when the target is not a request of this list */
+	std::string finishRequestByTarget(const std::string& target);
+	bool hasRequest(const std::string& adcPath) const;
+	bool hasRequests() const;
+	std::vector<std::string> getRequestTargets() const;
+
+	/** The folder to show as soon as the list has it ("" for none). */
+	std::string getWanted() const;
+	void setWanted(const std::string& adcPath);
+
 private:
 	bool showDirectoryUnsafe(const std::string& adcPath);
 
 	const std::string id;
 	const bool own;
+	const bool partial;
 	const std::function<int (const TTHValue&)> dupeFinder;
 
 	mutable std::mutex mutex;
@@ -154,6 +206,9 @@ private:
 	std::vector<FilelistItem::Ptr> items;
 	int64_t totalSize = 0;
 	int totalFiles = 0;
+	/** Partial lists: the folders asked for (lower case path -> queue target), and the folder to show when it arrives. */
+	std::map<std::string, std::string> requests;
+	std::string wanted;
 
 	/** Held while the list itself is used; the list is not safe to share. */
 	mutable std::mutex listMutex;
@@ -247,6 +302,7 @@ public:
 
 private:
 	// QueueManagerListener
+	void on(QueueManagerListener::BackgroundPartialList, const HintedUser& user, const std::string& xml, const std::string& path) noexcept override;
 	void on(QueueManagerListener::Added, QueueItem* qi) noexcept override;
 	void on(QueueManagerListener::Finished, QueueItem* qi, const std::string& dir, int64_t speed) noexcept override;
 	void on(QueueManagerListener::Removed, QueueItem* qi) noexcept override;
@@ -256,6 +312,15 @@ private:
 	FilelistEntry::Ptr findForItem(const QueueItem* qi) const;
 	void updated(const FilelistEntry::Ptr& entry, const std::set<std::string>& fields);
 	void startLoading(const FilelistEntry::Ptr& entry, const std::string& path);
+	/** Ask the user for a folder of a partial list (core thread). @throws Exception when it can't be queued */
+	void requestDirectory(const FilelistEntry::Ptr& entry, const std::string& adcPath);
+	void processPartialList(const FilelistEntry::Ptr& entry, const std::string& xml);
+	/** A folder that was asked for will not come. */
+	void requestFailed(const FilelistEntry::Ptr& entry, const std::string& error);
+	/** A partial list that has a folder shown says it is loading while folders are asked for, loaded otherwise. */
+	void updatePartialState(const FilelistEntry::Ptr& entry);
+	/** @return whether the state changed (nothing is sent) */
+	bool setPartialState(const FilelistEntry::Ptr& entry);
 	void tick();
 	void removeDirectoryDownload(const FilelistDirectoryDownload::Ptr& download);
 
