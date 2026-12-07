@@ -2694,3 +2694,161 @@ TEST_F(webhubs, view_files_are_downloaded_listed_served_and_removed) {
 
 	ClientManager::getInstance()->putClient(client);
 }
+
+TEST_F(webhubs, filelists_are_opened_browsed_downloaded_from_and_closed) {
+	addUser("viewer", "viewer-password", { "filelists_view" });
+	ConnectionManager::newInstance();
+	DownloadManager::newInstance();
+	std::shared_ptr<void> connections(nullptr, [](void*) {
+		WebServerManager::getInstance()->stop();
+		DownloadManager::deleteInstance();
+		ConnectionManager::deleteInstance();
+	});
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "filelist_created", "filelist_removed", "filelist_directory_download_added", "filelist_directory_download_removed", "filelist_directory_download_processed" }) {
+		ASSERT_EQ(204, s.call("POST", string("filelists/listeners/") + name)["code"]);
+	}
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->emulateCommand("$MyINFO $ALL bob some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$7654321$");
+	client->fire(ClientListener::Connected(), client);
+	auto alice = ClientManager::getInstance()->findLegacyUser("alice");
+	auto bob = ClientManager::getInstance()->findLegacyUser("bob");
+	ASSERT_TRUE(alice.user);
+	ASSERT_TRUE(bob.user);
+	const json aliceJson = { { "cid", alice.user->getCID().toBase32() }, { "hub_url", "dchub://127.0.0.1:1" } };
+	const json bobJson = { { "cid", bob.user->getCID().toBase32() }, { "hub_url", "dchub://127.0.0.1:1" } };
+	const string id = alice.user->getCID().toBase32();
+	const string path = "filelists/" + id;
+
+	EXPECT_TRUE(s.call("GET", "filelists")["data"].empty());
+	EXPECT_EQ(422, s.call("POST", "filelists", { { "user", aliceJson }, { "directory", "Music" } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "filelists", json::object())["code"]);
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+
+	auto opened = s.call("POST", "filelists", { { "user", aliceJson }, { "directory", "/Music/" } });
+	ASSERT_EQ(200, opened["code"]) << opened.dump();
+	EXPECT_EQ(id, opened["data"]["id"]);
+	EXPECT_EQ("download_pending", opened["data"]["state"]["id"]);
+	EXPECT_TRUE(opened["data"]["location"].is_null());
+	EXPECT_FALSE(opened["data"]["partial_list"].get<bool>());
+	EXPECT_EQ(id, s.event("filelist_created")["data"]["id"]);
+	EXPECT_EQ(409, s.call("POST", "filelists", { { "user", aliceJson } })["code"]);
+	EXPECT_EQ(503, s.call("GET", path + "/items/0/10")["code"]);
+	ASSERT_EQ(204, s.call("POST", path + "/listeners/filelist_updated")["code"]);
+
+	// The list arrives: write the file the queue would have downloaded
+	const string tthA = testTTH('A'), tthB = testTTH('B'), tthC = testTTH('C');
+	QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+		for(const auto& i: queue) {
+			if(i.second->isSet(QueueItem::FLAG_USER_LIST)) {
+				const auto file = i.second->getListName();
+				File::ensureDirectory(file);
+				std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
+				out << "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+					"<FileListing Version=\"1\" CID=\"" << id << "\" Base=\"/\" Generator=\"test\">\n"
+					"<Directory Name=\"Music\"><File Name=\"a.mp3\" Size=\"10\" TTH=\"" << tthA << "\"/>"
+					"<Directory Name=\"Rock\"><File Name=\"b.mp3\" Size=\"20\" TTH=\"" << tthB << "\"/></Directory></Directory>\n"
+					"<File Name=\"readme.txt\" Size=\"5\" TTH=\"" << tthC << "\"/>\n</FileListing>\n";
+				out.close();
+				QueueManager::getInstance()->fire(QueueManagerListener::Finished(), i.second, Util::getFilePath(file), 0);
+			}
+		}
+	});
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000));
+	auto loaded = s.call("GET", path);
+	ASSERT_EQ(200, loaded["code"]);
+	EXPECT_EQ(3, loaded["data"]["total_files"]);
+	EXPECT_EQ(35, loaded["data"]["total_size"]);
+	ASSERT_FALSE(loaded["data"]["location"].is_null());
+	EXPECT_EQ("/Music/", loaded["data"]["location"]["path"]);
+	EXPECT_EQ(30, loaded["data"]["location"]["size"]);
+	auto updatedEvent = s.event("filelist_updated");
+	ASSERT_FALSE(updatedEvent.is_null());
+	EXPECT_EQ(id, updatedEvent["id"]);
+
+	// The folder asked for is shown first: Rock, then a.mp3
+	auto items = s.call("GET", path + "/items/0/10");
+	ASSERT_EQ(200, items["code"]) << items.dump();
+	EXPECT_EQ("/Music/", items["data"]["list_path"]);
+	ASSERT_EQ(2u, items["data"]["items"].size());
+	EXPECT_EQ("Rock", items["data"]["items"][0]["name"]);
+	EXPECT_EQ("directory", items["data"]["items"][0]["type"]["id"]);
+	EXPECT_EQ("/Music/Rock/", items["data"]["items"][0]["path"]);
+	EXPECT_EQ(20, items["data"]["items"][0]["size"]);
+	EXPECT_EQ("a.mp3", items["data"]["items"][1]["name"]);
+	EXPECT_EQ(tthA, items["data"]["items"][1]["tth"]);
+	EXPECT_EQ(10, items["data"]["items"][1]["size"]);
+	const unsigned itemId = items["data"]["items"][1]["id"];
+	auto oneItem = s.call("GET", path + "/items/" + std::to_string(itemId));
+	ASSERT_EQ(200, oneItem["code"]);
+	EXPECT_EQ("a.mp3", oneItem["data"]["name"]);
+	EXPECT_EQ(404, s.call("GET", path + "/items/1")["code"]);
+
+	// Another folder
+	EXPECT_EQ(204, s.call("POST", path + "/directory", { { "list_path", "/" } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["location"]["path"] == "/"; }));
+	items = s.call("GET", path + "/items/0/10");
+	ASSERT_EQ(2u, items["data"]["items"].size());
+	EXPECT_EQ("Music", items["data"]["items"][0]["name"]);
+	EXPECT_EQ(404, s.call("POST", path + "/directory", { { "list_path", "/Nothing/" } })["code"]);
+	EXPECT_EQ(422, s.call("POST", path + "/directory", { { "list_path", "Music" } })["code"]);
+
+	EXPECT_FALSE(s.call("GET", path)["data"]["read"].get<bool>());
+	EXPECT_EQ(204, s.call("POST", path + "/read")["code"]);
+	EXPECT_TRUE(s.call("GET", path)["data"]["read"].get<bool>());
+	EXPECT_EQ(1u, s.call("GET", "filelists")["data"].size());
+
+	// A folder of the open list is queued at once
+	const auto downloadDir = base / "list-downloads";
+	std::filesystem::create_directories(downloadDir);
+	auto download = s.call("POST", "filelists/directory_downloads", { { "user", aliceJson }, { "list_path", "/Music/" }, { "target_directory", downloadDir.u8string() } });
+	ASSERT_EQ(200, download["code"]) << download.dump();
+	EXPECT_EQ("queued", download["data"]["state"]);
+	EXPECT_EQ("/Music/", download["data"]["list_path"]);
+	EXPECT_EQ("Music", download["data"]["target_name"]);
+	EXPECT_FALSE(s.event("filelist_directory_download_added").is_null());
+	EXPECT_FALSE(s.event("filelist_directory_download_processed").is_null());
+	EXPECT_FALSE(s.event("filelist_directory_download_removed").is_null());
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/files/" + tthA)["data"].size() == 1 && s.call("GET", "queue/files/" + tthB)["data"].size() == 1; }));
+	EXPECT_TRUE(s.call("GET", "filelists/directory_downloads")["data"].empty());
+	EXPECT_EQ(422, s.call("POST", "filelists/directory_downloads", { { "user", aliceJson }, { "list_path", "Music" } })["code"]);
+
+	// A folder of a user whose list is not open waits for the client to fetch the list
+	auto waiting = s.call("POST", "filelists/directory_downloads", { { "user", bobJson }, { "list_path", "/Videos/" }, { "target_directory", downloadDir.u8string() }, { "priority", 5 } });
+	ASSERT_EQ(200, waiting["code"]) << waiting.dump();
+	EXPECT_EQ("pending", waiting["data"]["state"]);
+	EXPECT_EQ(5, waiting["data"]["priority"]["id"]);
+	const int downloadId = waiting["data"]["id"];
+	EXPECT_EQ(400, s.call("POST", "filelists/directory_downloads", { { "user", bobJson }, { "list_path", "/Videos/" }, { "target_directory", downloadDir.u8string() } })["code"]);
+	EXPECT_EQ(1u, s.call("GET", "filelists/directory_downloads")["data"].size());
+	EXPECT_EQ(200, s.call("GET", "filelists/directory_downloads/" + std::to_string(downloadId))["code"]);
+	EXPECT_EQ(204, s.call("DELETE", "filelists/directory_downloads/" + std::to_string(downloadId))["code"]);
+	EXPECT_EQ(404, s.call("GET", "filelists/directory_downloads/" + std::to_string(downloadId))["code"]);
+	EXPECT_EQ(404, s.call("DELETE", "filelists/directory_downloads/" + std::to_string(downloadId))["code"]);
+
+	// Matching the queue against a user's list
+	EXPECT_EQ(204, s.call("POST", "filelists/match_queue", { { "user", bobJson } })["code"]);
+
+	// Permissions
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/filelists", "", bearer(viewer)).status);
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/filelists", json({ { "user", aliceJson } }).dump(), bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "GET", "/api/v1/filelists/directory_downloads", "", bearer(viewer)).status);
+
+	// Closing
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	EXPECT_EQ(id, s.event("filelist_removed")["data"]["id"]);
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+	EXPECT_EQ(404, s.call("DELETE", path)["code"]);
+
+	ClientManager::getInstance()->putClient(client);
+}

@@ -923,6 +923,31 @@ void QueueManager::addDirectory(const string& aDir, const HintedUser& aUser, con
 	}
 }
 
+bool QueueManager::isDirectoryPending(const UserPtr& aUser, const string& aDir) const noexcept {
+	Lock l(cs);
+	auto range = directories.equal_range(aUser);
+	for(auto i = range.first; i != range.second; ++i) {
+		if(Util::stricmp(aDir, i->second->getName()) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool QueueManager::cancelDirectory(const UserPtr& aUser, const string& aDir) noexcept {
+	Lock l(cs);
+	auto range = directories.equal_range(aUser);
+	for(auto i = range.first; i != range.second; ++i) {
+		if(Util::stricmp(aDir, i->second->getName()) == 0) {
+			delete i->second;
+			directories.erase(i);
+			setDirty();
+			return true;
+		}
+	}
+	return false;
+}
+
 bool QueueManager::fallbackRecursiveList(const string& target) noexcept {
 	Lock l(cs);
 	auto q = fileQueue.find(target);

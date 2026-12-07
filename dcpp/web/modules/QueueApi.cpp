@@ -47,23 +47,6 @@ using namespace DownloadUtils;
 
 namespace {
 
-const char* priorityText(int id) {
-	switch(id) {
-	case 0:
-	case 1: return "Paused";
-	case 2: return "Lowest";
-	case 3: return "Low";
-	case 4: return "Normal";
-	case 5: return "High";
-	case 6: return "Highest";
-	}
-	return "Normal";
-}
-
-json serializePriority(int id) {
-	return { { "id", id }, { "str", priorityText(id) }, { "auto", false } };
-}
-
 int percentOf(int64_t done, int64_t size) {
 	return size > 0 ? static_cast<int>((std::min<int64_t>)(100, done * 100 / size)) : 0;
 }

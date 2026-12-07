@@ -37,6 +37,10 @@ namespace DownloadUtils {
 
 /** The priority a request names, as the API numbers it: -1 (the default) when it names none. */
 int readPriority(const json& body);
+/** "Normal", "High"...: the name of an API priority. */
+const char* priorityText(int id);
+/** { id, str, auto } */
+json serializePriority(int id);
 /** The priority of the core for an API one (never the default, which the queue treats as automatic). */
 QueueItem::Priority corePriority(int api);
 

@@ -103,6 +103,10 @@ public:
 	/** Add a directory to the queue (downloads filelist and matches the directory). */
 	void addDirectory(const string& aDir, const HintedUser& aUser, const string& aTarget,
 		QueueItem::Priority p = QueueItem::DEFAULT) noexcept;
+	/** Whether a directory download of this user and directory is waiting for the file list. */
+	bool isDirectoryPending(const UserPtr& aUser, const string& aDir) const noexcept;
+	/** Forget a directory download that is waiting for the file list. @return false when there is none */
+	bool cancelDirectory(const UserPtr& aUser, const string& aDir) noexcept;
 	/** Retry a rejected recursive partial list as a conventional full file list. */
 	bool fallbackRecursiveList(const string& target) noexcept;
 

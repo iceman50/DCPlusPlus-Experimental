@@ -43,6 +43,23 @@ QueueItem::Priority corePriority(int api) {
 	return p == QueueItem::DEFAULT ? QueueItem::NORMAL : p;
 }
 
+const char* priorityText(int id) {
+	switch(id) {
+	case 0:
+	case 1: return "Paused";
+	case 2: return "Lowest";
+	case 3: return "Low";
+	case 4: return "Normal";
+	case 5: return "High";
+	case 6: return "Highest";
+	}
+	return "Normal";
+}
+
+json serializePriority(int id) {
+	return { { "id", id }, { "str", priorityText(id) }, { "auto", false } };
+}
+
 std::string withSeparator(std::string folder) {
 	if(!folder.empty() && folder.back() != PATH_SEPARATOR) {
 		folder += PATH_SEPARATOR;

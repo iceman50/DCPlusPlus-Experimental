@@ -22,6 +22,7 @@
 #include <dcpp/web/modules/ConnectivityApi.h>
 #include <dcpp/web/modules/EventApi.h>
 #include <dcpp/web/modules/FavoriteDirectoryApi.h>
+#include <dcpp/web/modules/FilelistApi.h>
 #include <dcpp/web/modules/FilesystemApi.h>
 #include <dcpp/web/modules/HashApi.h>
 #include <dcpp/web/modules/FavoriteHubApi.h>
@@ -58,6 +59,7 @@ void registerModules(WebServerManager& manager) {
 	add<EventApi>(manager, "events");
 	add<FavoriteDirectoryApi>(manager, "favorite_directories");
 	add<FavoriteHubApi>(manager, "favorite_hubs");
+	add<FilelistApi>(manager, "filelists");
 	add<FilesystemApi>(manager, "filesystem");
 	add<HashApi>(manager, "hash");
 	add<HistoryApi>(manager, "histories");
