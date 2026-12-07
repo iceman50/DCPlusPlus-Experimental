@@ -22,9 +22,26 @@
 #include <dcpp/hub/Client.h>
 #include <dcpp/hub/ClientManager.h>
 #include <dcpp/user/OnlineUser.h>
+#include <dcpp/web/api/ApiModule.h>
 
 namespace dcpp {
 namespace web {
+
+UserUtils::UserInput UserUtils::readUser(const json& body, const std::string& field) {
+	const auto& userJson = JsonUtil::rawField(field, body, true);
+	const auto cid = JsonUtil::getField<std::string>("cid", userJson, false);
+	if(!ApiModule::Param::base32("cid").matches(cid)) {
+		JsonUtil::throwError(field, JsonException::ERROR_INVALID, "Invalid CID");
+	}
+
+	UserInput ret;
+	ret.hubUrl = JsonUtil::getOptionalFieldDefault<std::string>("hub_url", userJson, std::string());
+	ret.user = ClientManager::getInstance()->findUser(CID(cid));
+	if(!ret.user) {
+		throw RequestException(status::not_found, "User " + cid + " was not found");
+	}
+	return ret;
+}
 
 std::string UserUtils::joinList(const std::vector<std::string>& list) {
 	std::string ret;

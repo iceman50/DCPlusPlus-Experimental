@@ -1514,3 +1514,142 @@ TEST_F(webhubs, private_chats_start_with_a_message_and_can_be_opened_and_closed)
 	EXPECT_EQ(404, s.call("GET", path)["code"]);
 	ClientManager::getInstance()->putClient(client);
 }
+
+TEST_F(webhubs, connectivity_status_and_the_users_module) {
+	addUser("viewer", "viewer-password", { "hubs_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	// connectivity
+	for(auto name: { "connectivity_detection_message", "connectivity_detection_started", "connectivity_detection_finished" }) {
+		ASSERT_EQ(204, s.call("POST", string("connectivity/listeners/") + name)["code"]);
+	}
+	auto status = s.call("GET", "connectivity/status");
+	ASSERT_EQ(200, status["code"]);
+	EXPECT_TRUE(status["data"]["status_v4"].contains("auto_detect"));
+	EXPECT_TRUE(status["data"]["status_v4"].contains("text"));
+	EXPECT_TRUE(status["data"]["status_v6"].contains("bind_address"));
+	EXPECT_TRUE(status["data"].contains("tcp_port"));
+	EXPECT_TRUE(status["data"].contains("udp_port"));
+
+	// users
+	for(auto name: { "user_connected", "user_updated", "user_disconnected" }) {
+		ASSERT_EQ(204, s.call("POST", string("users/listeners/") + name)["code"]);
+	}
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL [DE]alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->emulateCommand("$MyINFO $ALL bob some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$7654321$");
+
+	auto connected = s.event("user_connected");
+	ASSERT_FALSE(connected.is_null());
+	const string cid = connected["data"]["user"]["cid"];
+	EXPECT_EQ(cid, connected["data"]["user"]["id"]);
+
+	auto user = s.call("GET", "users/" + cid);
+	ASSERT_EQ(200, user["code"]);
+	EXPECT_EQ(cid, user["data"]["cid"]);
+	EXPECT_EQ(404, s.call("GET", "users/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")["code"]);
+
+	// Nicks match from the start first; a leading tag can be skipped.
+	auto found = s.call("POST", "users/search_nicks", { { "pattern", "ali" }, { "max_results", 10 } });
+	ASSERT_EQ(200, found["code"]);
+	ASSERT_EQ(1u, found["data"].size());
+	EXPECT_EQ("[DE]alice", found["data"][0]["nick"]);
+	found = s.call("POST", "users/search_nicks", { { "pattern", "ali" }, { "max_results", 10 }, { "ignore_prefixes", false } });
+	EXPECT_EQ(1u, found["data"].size());
+	found = s.call("POST", "users/search_nicks", { { "pattern", "b" }, { "max_results", 1 } });
+	ASSERT_EQ(1u, found["data"].size());
+	EXPECT_EQ("bob", found["data"][0]["nick"]);
+	found = s.call("POST", "users/search_nicks", { { "pattern", "zzz" }, { "max_results", 10 } });
+	EXPECT_TRUE(found["data"].empty());
+	found = s.call("POST", "users/search_nicks", { { "pattern", "ali" }, { "max_results", 10 }, { "hub_urls", json::array({ "dchub://nowhere:1" }) } });
+	EXPECT_TRUE(found["data"].empty());
+
+	auto hinted = s.call("POST", "users/search_hinted_user", { { "user", { { "cid", cid }, { "hub_url", "dchub://127.0.0.1:1" } } } });
+	ASSERT_EQ(200, hinted["code"]);
+	EXPECT_EQ(cid, hinted["data"]["cid"]);
+	EXPECT_EQ("dchub://127.0.0.1:1", hinted["data"]["hub_url"]);
+	EXPECT_EQ(404, s.call("POST", "users/search_hinted_user", { { "user", { { "cid", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" } } } })["code"]);
+
+	// Ignoring is by rules in this client.
+	auto ignores = s.call("GET", "users/ignores");
+	ASSERT_EQ(200, ignores["code"]);
+	EXPECT_TRUE(ignores["data"].empty());
+	EXPECT_EQ(501, s.call("POST", "users/ignores/" + cid)["code"]);
+
+	EXPECT_EQ(200, s.call("POST", "users/slots/" + cid, { { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
+
+	client->emulateCommand("$Quit bob");
+	auto updatedOrGone = s.event("user_disconnected");
+	ASSERT_FALSE(updatedOrGone.is_null());
+	EXPECT_TRUE(updatedOrGone["data"]["went_offline"].get<bool>());
+
+	// Reading users is open to every account, settings are not.
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/users/" + cid, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "GET", "/api/v1/users/ignores", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/users/slots/" + cid, "{}", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "GET", "/api/v1/connectivity/status", "", bearer(viewer)).status);
+
+	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, histories_remember_strings_and_recent_sessions) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	EXPECT_TRUE(s.call("GET", "histories/strings/search_pattern")["data"].empty());
+	EXPECT_EQ(204, s.call("POST", "histories/strings/search_pattern", { { "string", "one" } })["code"]);
+	EXPECT_EQ(204, s.call("POST", "histories/strings/search_pattern", { { "string", "two" } })["code"]);
+	EXPECT_EQ(204, s.call("POST", "histories/strings/search_pattern", { { "string", "one" } })["code"]);
+	auto strings = s.call("GET", "histories/strings/search_pattern");
+	ASSERT_EQ(2u, strings["data"].size());
+	EXPECT_EQ("one", strings["data"][0]);
+	EXPECT_EQ("two", strings["data"][1]);
+	EXPECT_EQ(400, s.call("GET", "histories/strings/nonsense")["code"]);
+
+	// They are kept in a file and come back after a restart.
+	manager().stop();
+	manager().save();
+	manager().load();
+	ASSERT_TRUE(manager().start());
+	WsClient s2;
+	ASSERT_TRUE(s2.open(port));
+	ASSERT_EQ(200, s2.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	auto restored = s2.call("GET", "histories/strings/search_pattern");
+	ASSERT_EQ(2u, restored["data"].size());
+	EXPECT_EQ("one", restored["data"][0]);
+
+	EXPECT_EQ(204, s2.call("DELETE", "histories/strings/search_pattern")["code"]);
+	EXPECT_TRUE(s2.call("GET", "histories/strings/search_pattern")["data"].empty());
+
+	// A hub that connects is a recent hub.
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->emulateCommand("$To: me From: alice $<alice> psst");
+	EXPECT_TRUE(waitUntil([&] { return !s2.call("GET", "histories/sessions/private_chat/10")["data"].empty(); }));
+	auto chats = s2.call("GET", "histories/sessions/private_chat/10");
+	ASSERT_EQ(1u, chats["data"].size());
+	EXPECT_EQ("alice", chats["data"][0]["name"]);
+	EXPECT_EQ("alice", chats["data"][0]["user"]["nicks"]);
+
+	auto search = s2.call("POST", "histories/sessions/private_chat/search", { { "pattern", "ALI" }, { "max_results", 5 } });
+	ASSERT_EQ(200, search["code"]);
+	EXPECT_EQ(1u, search["data"].size());
+	search = s2.call("POST", "histories/sessions/private_chat/search", { { "pattern", "zzz" }, { "max_results", 5 } });
+	EXPECT_TRUE(search["data"].empty());
+
+	EXPECT_EQ(204, s2.call("DELETE", "histories/sessions/private_chat")["code"]);
+	EXPECT_TRUE(s2.call("GET", "histories/sessions/private_chat/10")["data"].empty());
+	EXPECT_EQ(400, s2.call("GET", "histories/sessions/nonsense/10")["code"]);
+
+	ClientManager::getInstance()->putClient(client);
+}

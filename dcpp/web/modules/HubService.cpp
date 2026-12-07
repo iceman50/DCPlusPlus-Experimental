@@ -438,6 +438,16 @@ void HubService::on(ClientListener::Connected, Client* c) noexcept {
 	if(!changed.empty()) {
 		fire(HubServiceListener::HubUpdated(), hub, changed);
 	}
+
+	{
+		const auto snapshot = hub->getSnapshot();
+		HistoryStore::Recent recent;
+		recent.name = snapshot.name.empty() ? hub->getUrl() : snapshot.name;
+		recent.description = snapshot.description;
+		recent.hubUrl = hub->getUrl();
+		recent.lastOpened = GET_TIME();
+		server->getHistory().addRecent(HistoryStore::RECENT_HUB, recent);
+	}
 	status(hub, "Connected", LogMessage::SEV_INFO, "server", std::string());
 }
 

@@ -96,6 +96,18 @@ PrivateChatEntry::Ptr PrivateChatService::open(const UserPtr& user, const std::s
 	}
 
 	if(created) *created = true;
+
+	{
+		HistoryStore::Recent recent;
+		const auto cid = user->getCID().toBase32();
+		const auto nicks = ClientManager::getInstance()->getNicks(user->getCID());
+		recent.name = nicks.empty() ? cid : nicks.front();
+		recent.hubUrl = hubUrl;
+		recent.cid = cid;
+		recent.lastOpened = GET_TIME();
+		server->getHistory().addRecent(HistoryStore::RECENT_PRIVATE_CHAT, recent);
+	}
+
 	fire(PrivateChatServiceListener::ChatCreated(), chat);
 	return chat;
 }

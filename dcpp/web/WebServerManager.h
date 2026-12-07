@@ -25,6 +25,7 @@
 #include <dcpp/web/api/ApiModule.h>
 #include <dcpp/web/api/WebUserManager.h>
 #include <dcpp/web/modules/EventLog.h>
+#include <dcpp/web/modules/HistoryStore.h>
 #include <dcpp/web/modules/HubService.h>
 #include <dcpp/web/modules/PrivateChatService.h>
 #include <dcpp/web/server/TaskPool.h>
@@ -93,6 +94,7 @@ public:
 	WebServer& getServer() noexcept { return server; }
 	FileServer& getFileServer() noexcept { return fileServer; }
 	EventLog& getEventLog() noexcept { return eventLog; }
+	HistoryStore& getHistory() noexcept { return history; }
 	HubService& getHubService() noexcept { return hubService; }
 	PrivateChatService& getPrivateChatService() noexcept { return privateChats; }
 
@@ -189,6 +191,7 @@ private:
 	WebUserManager userManager;
 	FileServer fileServer;
 	EventLog eventLog;
+	HistoryStore history;
 	HubService hubService;
 	PrivateChatService privateChats;
 	TaskPool pool;

@@ -38,6 +38,14 @@ struct UserUtils {
 	static json serializeUser(const UserPtr& user);
 	/** A user as met in a hub: { cid, nicks, hub_url, hub_names, hub_urls, flags } */
 	static json serializeHintedUser(const UserPtr& user, const std::string& hubUrl);
+	/** The user a request names: { cid, hub_url }. */
+	struct UserInput {
+		UserPtr user;
+		std::string hubUrl;
+	};
+	/** Read the user in the field of the body.
+	 * @throws JsonException for a missing or malformed value, RequestException (404) for a user the client doesn't know */
+	static UserInput readUser(const json& body, const std::string& field = "user");
 	/** The items of a list as one text, separated by commas. */
 	static std::string joinList(const std::vector<std::string>& list);
 };

@@ -96,6 +96,7 @@ WebServerManager::WebServerManager() : userManager(this), hubService(this), priv
 
 	const auto logF = [this](const std::string& message) { log(message, LogMessage::SEV_ERROR); };
 	userManager.setLogF(logF);
+	history.setLogF(logF);
 	settings.setLogF(logF);
 }
 
@@ -149,6 +150,7 @@ void WebServerManager::setConfigDir(const std::string& dir) {
 
 	settings.setConfigPath(configDir + "web-server.json");
 	userManager.setConfigPath(configDir + "web-users.json");
+	history.setConfigPath(configDir + "web-history.json");
 	if(certificateDir.empty()) {
 		certificateDir = configDir + "WebServer" + PATH_SEPARATOR;
 	}
@@ -157,11 +159,13 @@ void WebServerManager::setConfigDir(const std::string& dir) {
 void WebServerManager::load() {
 	settings.load();
 	userManager.load();
+	history.load();
 }
 
 void WebServerManager::save() {
 	settings.save();
 	userManager.save();
+	history.save();
 }
 
 void WebServerManager::registerModule(const std::string& name, ModuleFactory factory) {

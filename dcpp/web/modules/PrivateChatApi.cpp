@@ -34,32 +34,6 @@ typedef ApiModule::Param Param;
 
 const std::vector<std::string> statusTypes = { "system", "private", "server", "spam", "history" };
 
-bool isBase32Cid(const std::string& s) {
-	return Param::base32("cid").matches(s);
-}
-
-/** The user a request names: { cid, hub_url }. */
-struct UserInput {
-	UserPtr user;
-	std::string hubUrl;
-};
-
-UserInput readUser(const json& body) {
-	const auto& userJson = JsonUtil::rawField("user", body, true);
-	const auto cid = JsonUtil::getField<std::string>("cid", userJson, false);
-	if(!isBase32Cid(cid)) {
-		JsonUtil::throwError("user", JsonException::ERROR_INVALID, "Invalid CID");
-	}
-
-	UserInput ret;
-	ret.hubUrl = JsonUtil::getOptionalFieldDefault<std::string>("hub_url", userJson, std::string());
-	ret.user = ClientManager::getInstance()->findUser(CID(cid));
-	if(!ret.user) {
-		throw RequestException(status::not_found, "User " + cid + " was not found");
-	}
-	return ret;
-}
-
 }
 
 // ---- PrivateChatSessionApi -----------------------------------------------------------------------
@@ -321,7 +295,7 @@ int PrivateChatApi::handleForward(ApiRequest& request) {
 }
 
 int PrivateChatApi::handlePostChat(ApiRequest& request) {
-	const auto input = readUser(request.getRequestBody());
+	const auto input = UserUtils::readUser(request.getRequestBody());
 
 	bool created = false;
 	auto chat = getService().open(input.user, input.hubUrl, &created);
@@ -342,7 +316,7 @@ int PrivateChatApi::handlePostChat(ApiRequest& request) {
 
 int PrivateChatApi::handlePostMessage(ApiRequest& request) {
 	const auto& body = request.getRequestBody();
-	const auto input = readUser(body);
+	const auto input = UserUtils::readUser(body);
 	const auto text = JsonUtil::getField<std::string>("text", body, false);
 	const auto thirdPerson = JsonUtil::getOptionalFieldDefault<bool>("third_person", body, false);
 
