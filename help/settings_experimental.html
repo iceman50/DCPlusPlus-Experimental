@@ -410,12 +410,17 @@ and are stored only as a salted, slow hash. The last administrator can't be remo
 queue, search, file lists, viewed files, share, hashing, transfers, connectivity, history, the event log, the
 settings of the server and the web accounts. A few things the AirDC++ API offers are not here, because this
 client has no such feature: running extensions (the list of extensions is always empty and none can be
-installed), more than one share profile, direct (CCPM) chat connections and the ignore list. Programs can take
-part in what the client does through <em>hooks</em>: a program that is connected over a WebSocket subscribes to a
-hook, and the client then asks it before it sends a chat message or a private message, or before it adds a
-download to the queue, and waits (a few seconds; the times are in <code>web-server.json</code>) for the program to
+installed), share profiles made in the web interface (the profiles it shows are the default one and one for each
+set of folders a favorite hub shares; change them in the favorite hubs), direct (CCPM) chat connections and the
+ignore list. Programs can take part in what the client does through <em>hooks</em>: a program that is connected
+over a WebSocket subscribes to a hook, and the client then asks it before it sends a chat message or a private
+message, or before it adds a download to the queue, and also before the web interface shows an incoming hub or
+private message, a search result or the folders and files of a file list, and waits (a few seconds; the times are in <code>web-server.json</code>) for the program to
 allow it, change it or refuse it. A program that does not answer in time is skipped, and a note is written to
-the System Log. Hooks apply to what is done through the web API, not to what you do in DC++'s own windows.
+the System Log. Hooks apply to what is done through the web API and to what web clients are shown, not to what you
+do in DC++'s own windows. A file list of an ADC user is asked for one folder at a time as it is browsed; that of an
+NMDC user is always loaded whole. Programs can upload a file and share it temporarily with a hub or a user, stop a
+running share refresh, and listen for the searches other users send you.
 Programs can also add items to the context menus of the web interface (the <em>menus</em> module). The web
 interface's own Settings pages show and change this client's settings (nick, slots, ports, limits, logging and so
 on); where the interface has a setting that this client doesn't, the page shows it but the value isn't used by anything
