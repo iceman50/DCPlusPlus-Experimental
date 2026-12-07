@@ -394,6 +394,7 @@ int HubSessionApi::handleGetHighlight(ApiRequest& request) {
 // ---- HubApi --------------------------------------------------------------------------------------
 
 HubApi::HubApi(Session* s) : HookApiModule(s, Access::HUBS_VIEW, Access::HUBS_EDIT), strand(*this) {
+	createHook("hub_incoming_message_hook");
 	createHook("hub_outgoing_message_hook");
 	createSubscriptions({ "hub_created", "hub_removed", "hub_updated", "hub_counts_updated", "hub_message", "hub_status",
 		"hub_text_command", "hub_user_connected", "hub_user_updated", "hub_user_disconnected" });

@@ -27,6 +27,7 @@
 #include <dcpp/search/SearchResult.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/user/HintedUser.h>
+#include <dcpp/web/api/OrderedTasks.h>
 
 #include <atomic>
 #include <deque>
@@ -178,6 +179,9 @@ public:
 	};
 	void reset(const Search& search, const std::set<std::string>& hubUrls);
 
+	/** Whether the result is one of the current search (a result the instance would show); the query is not checked. */
+	bool isResultOfSearch(const SearchResultPtr& result) const;
+
 	/** Offer a result from the network. */
 	void onResult(const SearchResultPtr& result);
 
@@ -267,6 +271,8 @@ private:
 	SearchInstance::Ptr createInstanceUnsafe(const std::string& owner, uint64_t expirationMinutes);
 	void cancelPending(const SearchInstance* instance);
 	void pump();
+	/** Ask the clients that take part in the hook, then show the result in the searches. */
+	void handleResult(const SearchResultPtr& result);
 
 	// SearchManagerListener
 	void on(SearchManagerListener::SR, const SearchResultPtr& result) noexcept override;
@@ -278,6 +284,8 @@ private:
 	WebServerManager* const server;
 	std::atomic<bool> running { false };
 	std::shared_ptr<Timer> timer;
+	/** The results are handled here, in order, while a hook is asked about them. */
+	std::shared_ptr<OrderedTasks> resultTasks;
 
 	mutable std::mutex mutex;
 	std::map<uint32_t, SearchInstance::Ptr> instances;

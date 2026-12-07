@@ -20,6 +20,7 @@
 
 #include <dcpp/web/api/AsyncStrand.h>
 #include <dcpp/web/api/EntityModule.h>
+#include <dcpp/web/api/HookApiModule.h>
 #include <dcpp/web/api/ListViewController.h>
 #include <dcpp/web/modules/FilelistService.h>
 
@@ -79,13 +80,20 @@ private:
 
 	FilelistService& getService() const noexcept;
 
+	/**
+	 * The items of the folder that is shown, without the ones a hook of a client rejected. The hooks are
+	 * asked about an item once (what they said is kept), and for no longer than a limit in one call: the
+	 * items after that are shown.
+	 */
+	std::vector<FilelistItem::Ptr> getVisibleItems();
+
 	FilelistApi* const parent;
 	const FilelistEntry::Ptr entry;
 	ListViewController<FilelistItem::Ptr> directoryView;
 };
 
 /** "filelists": the file lists a client has open, and the directory downloads that wait for a list. */
-class FilelistApi : public SubscribableApiModule, private FilelistServiceListener {
+class FilelistApi : public HookApiModule, private FilelistServiceListener {
 public:
 	explicit FilelistApi(Session* session);
 	~FilelistApi() override;

@@ -127,6 +127,14 @@ public:
 	std::vector<FilelistItem::Ptr> getItems() const;
 	FilelistItem::Ptr findItem(uint32_t token) const;
 	int64_t getTotalSize() const;
+
+	/**
+	 * What the hooks of the clients said about the items of the list, by their paths: whether they are
+	 * shown. It belongs to the list, not to a client's view of it, so each item is asked about once however
+	 * many clients look at the list. Held while the hooks are asked.
+	 */
+	std::mutex filterMutex;
+	std::map<std::string, bool> filtered;
 	int getTotalFiles() const;
 
 	/**

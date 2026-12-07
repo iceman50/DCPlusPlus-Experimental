@@ -1287,7 +1287,7 @@ void ShareManager::startPendingScan() noexcept {
 bool ShareManager::scanPendingDirectories() {
 	bool scanned = false;
 	const pft::PrivatePathScanner privacy;
-	while(!stopping) {
+	while(!scanCancelled()) {
 		string realPath, vName;
 		{
 			WLock l(cs);
@@ -1308,6 +1308,14 @@ bool ShareManager::scanPendingDirectories() {
 		updateFilterCache();
 		Directory::Ptr dp;
 		if(!scanRoot(privacy, realPath, vName, dp)) {
+			if(abortRequested && !stopping) {
+				// Stopped by the user: the folder is still waiting for its scan.
+				WLock l(cs);
+				if(shares.count(realPath) && std::find(pendingDirectories.begin(), pendingDirectories.end(), realPath) == pendingDirectories.end()) {
+					pendingDirectories.insert(pendingDirectories.begin(), realPath);
+				}
+				break;
+			}
 			continue;
 		}
 
@@ -1632,7 +1640,7 @@ ShareManager::Directory::Ptr ShareManager::scanTree(const pft::PrivatePathScanne
 	//will be needed later
 	for(FileFindIter i(realPath), end; i != end; ++i) {
 #endif
-		if(stopping) {
+		if(scanCancelled()) {
 			break;
 		}
 		auto name = i->getFileName();
@@ -2692,7 +2700,7 @@ int ShareManager::run() {
 }
 
 void ShareManager::runQueuedRefreshes() {
-	while(!stopping) {
+	while(!stopping && !abortRequested) {
 		// A full refresh asked for while the last one ran.
 		if(refreshQueued && !refreshing.test_and_set()) {
 			refreshQueued = false;
@@ -2737,7 +2745,7 @@ bool ShareManager::scanRoot(const pft::PrivatePathScanner& privacy, const string
 			merged = getRealRoots(virtualName).size() > 1;
 		}
 		scanned = scanTree(privacy, realPath, nullopt, nullptr, 0, merged);
-		if(stopping) {
+		if(scanCancelled()) {
 			return false;
 		}
 		// Lost during the scan: what was found is incomplete.
@@ -2812,10 +2820,22 @@ void ShareManager::replaceTree(const string& virtualName, const Directory::Ptr& 
 	setDirty();
 }
 
+void ShareManager::abortRefresh() noexcept {
+	if(!refreshActive) {
+		return;
+	}
+
+	// What waits for this refresh is dropped with it.
+	refreshQueued = false;
+	abortRequested = true;
+}
+
 void ShareManager::runRefresh(function<void (float)> progressF) {
+	abortRequested = false;
 	fire(ShareManagerListener::RefreshStarted(), refreshDirs);
 	// Folders shared under the same virtual name are scanned and applied together.
 	vector<pair<string, StringList>> groups;
+	StringList pendingBefore;
 	size_t rootCount = 0;
 	{
 		WLock l(cs);
@@ -2832,6 +2852,7 @@ void ShareManager::runRefresh(function<void (float)> progressF) {
 		}
 		// A full scan builds every registered root, including any still waiting for their own scan.
 		if(refreshDirs) {
+			pendingBefore = pendingDirectories;
 			pendingDirectories.clear();
 		}
 		// Hashing isn't paused while folders are scanned; keep what finishes until the scan is live.
@@ -2856,15 +2877,17 @@ void ShareManager::runRefresh(function<void (float)> progressF) {
 		float progressCounter = 0;
 		const float progressTotal = static_cast<float>(std::max<size_t>(rootCount, 1));
 
-		for(const auto& group: groups) {
-			if(stopping) {
+		size_t processed = 0;
+		for(; processed < groups.size(); ++processed) {
+			const auto& group = groups[processed];
+			if(scanCancelled()) {
 				break;
 			}
 
 			Directory::Ptr tree;
 			bool usable = true;
 			for(const auto& root: group.second) {
-				if(stopping || !scanRoot(privacy, root, group.first, tree)) {
+				if(scanCancelled() || !scanRoot(privacy, root, group.first, tree)) {
 					usable = false;
 					break;
 				}
@@ -2876,6 +2899,10 @@ void ShareManager::runRefresh(function<void (float)> progressF) {
 				break;
 			}
 			if(!usable) {
+				if(abortRequested) {
+					// Stopped halfway through: the folder is kept as it was.
+					break;
+				}
 				// Kept as it was; the queue's in-share check waits for a complete scan.
 				scannedAllRoots = false;
 				continue;
@@ -2889,6 +2916,22 @@ void ShareManager::runRefresh(function<void (float)> progressF) {
 			}
 			replaceTree(group.first, tree);
 			refreshedDirs = true;
+		}
+
+		if(abortRequested && !stopping) {
+			// The folders that were not scanned keep what they had, and the ones that were still waiting for
+			// their first scan go on waiting for it.
+			scannedAllRoots = false;
+			WLock l(cs);
+			for(size_t g = processed; g < groups.size(); ++g) {
+				for(const auto& root: groups[g].second) {
+					if(std::find(pendingBefore.begin(), pendingBefore.end(), root) != pendingBefore.end() && shares.count(root) &&
+						std::find(pendingDirectories.begin(), pendingDirectories.end(), root) == pendingDirectories.end())
+					{
+						pendingDirectories.push_back(root);
+					}
+				}
+			}
 		}
 
 		if(!stopping) {
@@ -2908,18 +2951,20 @@ void ShareManager::runRefresh(function<void (float)> progressF) {
 		}
 
 		refreshDirs = false;
-		scannedRoots = !stopping;
+		scannedRoots = !scanCancelled();
 		// Automatic refreshes are timed from the end of the previous one, and a long scan pushes the
 		// next one back by as long as it took, so slow storage is never scanned without a break.
 		lastFullUpdate = GET_TICK();
 		lastRefreshDuration = lastFullUpdate - started;
 
-		if(!stopping) {
+		if(abortRequested && !stopping) {
+			LogManager::getInstance()->message(_("File list refresh aborted"), LogMessage::SEV_INFO, _("Sharing"));
+		} else if(!stopping) {
 			LogManager::getInstance()->message(_("File list refresh finished"), LogMessage::SEV_INFO, _("Sharing"));
 		}
 	}
 
-	if(!stopping && scanPendingDirectories()) {
+	if(!scanCancelled() && scanPendingDirectories()) {
 		refreshedDirs = true;
 	}
 

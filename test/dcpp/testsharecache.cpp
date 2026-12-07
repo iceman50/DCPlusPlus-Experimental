@@ -468,6 +468,51 @@ TEST_F(ShareCacheTest, a_refresh_asked_for_during_another_runs_after_it) {
 	EXPECT_TRUE(root->findFile("skip.nfo") == root->files.end()) << "The queued refresh did not run with the new filter";
 }
 
+TEST_F(ShareCacheTest, aborting_a_refresh_keeps_what_was_not_scanned) {
+	auto sm = ShareManager::getInstance();
+	// Shares are scanned in the order of their paths, so "First" goes first.
+	{
+		WLock l(sm->cs);
+		sm->shares[secondSharePath] = "First";
+		sm->shares[sharePath] = "Second";
+	}
+	cacheFile(sharePath + "one.txt", "one");
+	cacheFile(secondSharePath + "two.txt", "two");
+
+	// With no refresh running there is nothing to stop.
+	sm->abortRefresh();
+	EXPECT_FALSE(sm->wasRefreshAborted());
+	sm->refresh(true, false, true);
+	EXPECT_FALSE(sm->wasRefreshAborted());
+	auto has = [&](const string& virtualName, const string& file) {
+		auto root = sm->directories[virtualName];
+		return root && root->findFile(file) != root->files.end();
+	};
+	ASSERT_TRUE(has("First", "two.txt"));
+	ASSERT_TRUE(has("Second", "one.txt"));
+
+	// The first folder is scanned and shared; the refresh is stopped before the second.
+	cacheFile(secondSharePath + "four.txt", "four");
+	cacheFile(sharePath + "three.txt", "three");
+	int scanned = 0;
+	sm->refresh(true, false, true, [&](float) {
+		if(++scanned == 1) {
+			sm->abortRefresh();
+		}
+	});
+	EXPECT_EQ(1, scanned);
+	EXPECT_TRUE(sm->wasRefreshAborted());
+	EXPECT_FALSE(sm->isRefreshing());
+	EXPECT_TRUE(has("First", "four.txt"));
+	EXPECT_TRUE(has("Second", "one.txt")) << "what was not scanned stays shared";
+	EXPECT_FALSE(has("Second", "three.txt"));
+
+	// The next refresh goes on from the start.
+	sm->refresh(true, false, true);
+	EXPECT_FALSE(sm->wasRefreshAborted());
+	EXPECT_TRUE(has("Second", "three.txt"));
+}
+
 TEST_F(ShareCacheTest, rejects_cache_when_share_settings_change) {
 	populateShare();
 	ShareManager::getInstance()->saveShareCache();

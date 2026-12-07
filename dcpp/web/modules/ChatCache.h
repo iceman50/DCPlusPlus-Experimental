@@ -19,6 +19,7 @@
 #define DCPLUSPLUS_DCPP_WEB_CHAT_CACHE_H
 
 #include <dcpp/events/LogManagerListener.h>
+#include <dcpp/web/api/HookService.h>
 #include <dcpp/web/api/Json.h>
 
 #include <atomic>
@@ -105,6 +106,17 @@ public:
 	 */
 	ChatEntryPtr addChat(const std::string& text, const json& from, const json& to, const json& replyTo,
 		bool thirdPerson, bool fromUser, time_t time, const std::string& myNick, bool read);
+	/** The same message without keeping it (it has its id); add it with add when it is to be shown. */
+	static ChatEntryPtr makeChat(const std::string& text, const json& from, const json& to, const json& replyTo,
+		bool thirdPerson, bool fromUser, time_t time, const std::string& myNick, bool read);
+	ChatEntryPtr add(ChatEntryPtr entry);
+
+	/**
+	 * What the clients that take part in an incoming-message hook make of a message that has come: they may
+	 * reject it, or send highlights (parts of the text to draw specially) for it.
+	 * @return false when one rejected the message, which is then to be dropped
+	 */
+	static bool applyIncomingHook(HookService& hooks, const std::string& hookId, int timeoutSeconds, ChatEntry& entry);
 	/** @param store false for a message meant for one session only: it gets an id but isn't kept */
 	ChatEntryPtr addStatus(const std::string& text, LogMessage::Severity severity, const std::string& type,
 		const std::string& label, time_t time, bool store = true);
@@ -133,8 +145,6 @@ public:
 	static json serializeHighlight(const ChatHighlight& highlight);
 
 private:
-	ChatEntryPtr add(ChatEntryPtr entry);
-
 	const size_t maxMessages;
 	mutable std::mutex mutex;
 	std::deque<ChatEntryPtr> messages;

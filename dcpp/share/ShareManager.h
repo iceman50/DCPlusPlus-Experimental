@@ -177,6 +177,14 @@ public:
 	void startupRefresh(function<void (float)> progressF = nullptr) noexcept;
 	/** True while a share refresh is building or applying a live filesystem view. */
 	bool isRefreshing() const noexcept { return refreshActive; }
+	/**
+	 * Stop the refresh that is running, and the full refresh that waits for it. The folders that were
+	 * scanned stay as they were refreshed; the others keep their previous contents. Does nothing when no
+	 * refresh runs.
+	 */
+	void abortRefresh() noexcept;
+	/** Whether the last (or the running) refresh was stopped by abortRefresh. */
+	bool wasRefreshAborted() const noexcept { return abortRequested; }
 	/** False while the share index is the startup cache and the full scan that reconciles it
 	 * with the filesystem has not finished; the index may still list deleted files. */
 	bool isShareVerified() const noexcept { return !cacheUnverified; }
@@ -521,6 +529,11 @@ private:
 
 	/** Set when shutting down: scans stop at the next directory entry and their results are dropped. */
 	std::atomic<bool> stopping { false };
+	/** Set by abortRefresh: the running refresh stops like when shutting down, but the client goes on.
+	 * Cleared when the next refresh starts. */
+	std::atomic<bool> abortRequested { false };
+	/** Whether the running scan should stop. */
+	bool scanCancelled() const noexcept { return stopping || abortRequested; }
 	/** Length of the last full refresh; the next automatic one waits at least this long. */
 	std::atomic<uint64_t> lastRefreshDuration { 0 };
 

@@ -25,6 +25,7 @@
 #include <dcpp/user/OnlineUser.h>
 #include <dcpp/util/text/Text.h>
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/WebServerSettings.h>
 
 #include <algorithm>
 #include <set>
@@ -34,6 +35,8 @@ namespace dcpp {
 namespace web {
 
 namespace {
+
+const std::string INCOMING_HUB_MESSAGE_HOOK = "hub_incoming_message_hook";
 
 // Set while the API itself creates a client, so the creation event (which comes on the same thread) can tell.
 thread_local bool creatingForApi = false;
@@ -228,6 +231,9 @@ HubEntry::Ptr HubService::add(Client* c, bool webOwned) {
 		}
 
 		hub = std::make_shared<HubEntry>(c->getUniqueId(), c->getHubUrl(), webOwned);
+		hub->incoming = std::make_shared<OrderedTasks>([server = server](std::function<void ()> f) {
+			return server->addAsyncTask(std::move(f));
+		}, 1000);
 		hub->snapshot.state = c->isConnected() ? HubEntry::STATE_CONNECTED : HubEntry::STATE_DISCONNECTED;
 		hubs.emplace(hub->getId(), hub);
 	}
@@ -577,9 +583,35 @@ void HubService::on(ClientListener::Message, Client* c, const ChatMessage& messa
 
 	const auto from = serializeUserForChat(hub, message.from, message.nick);
 	const auto myNick = hub->getSnapshot().myNick;
-	auto e = hub->chat.addChat(messageBody(message), from, json(), json(), message.thirdPerson, fromUser,
+	auto e = ChatCache::makeChat(messageBody(message), from, json(), json(), message.thirdPerson, fromUser,
 		message.timestamp, fromSelf ? std::string() : myNick, fromSelf);
-	fire(HubServiceListener::ChatMessageAdded(), hub, e);
+	deliverIncoming(hub, e, INCOMING_HUB_MESSAGE_HOOK, [this, hub, e] { completeIncoming(hub, e); });
+}
+
+void HubService::completeIncoming(const HubEntry::Ptr& hub, const ChatEntryPtr& message) {
+	hub->chat.add(message);
+	fire(HubServiceListener::ChatMessageAdded(), hub, message);
+}
+
+void HubService::deliverIncoming(const HubEntry::Ptr& hub, const ChatEntryPtr& message, const std::string& hookId,
+	std::function<void ()> done)
+{
+	// What the hook is asked, then what is done: in order, and not on the thread that reported the message.
+	const auto handle = [this, hookId, message, done = std::move(done)] {
+		const int timeout = static_cast<int>(server->getSettings().get(WebServerSettings::INCOMING_CHAT_MESSAGE_HOOK_TIMEOUT).num());
+		if(ChatCache::applyIncomingHook(server->getHooks(), hookId, timeout, *message)) {
+			done();
+		}
+	};
+
+	const auto& tasks = hub->getIncomingTasks();
+	const bool hooked = server->getHooks().hasSubscribers(hookId);
+	// Keeping the order: while earlier messages wait for a hook, the ones after them wait too.
+	if(tasks && (hooked || !tasks->idle()) && tasks->post(handle)) {
+		return;
+	}
+
+	handle();
 }
 
 void HubService::on(ClientListener::StatusMessage, Client* c, const std::string& message, int flags) noexcept {

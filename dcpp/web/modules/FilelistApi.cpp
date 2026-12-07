@@ -22,6 +22,7 @@
 #include <dcpp/user/OnlineUser.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/WebServerSettings.h>
 #include <dcpp/web/api/CoreCall.h>
 #include <dcpp/web/api/Serializer.h>
 #include <dcpp/web/api/Session.h>
@@ -32,12 +33,22 @@
 #include <dcpp/web/modules/ShareProfileApi.h>
 #include <dcpp/web/modules/UserUtils.h>
 
+#include <chrono>
+
 namespace dcpp {
 namespace web {
 
 using namespace DownloadUtils;
 
 namespace {
+
+const char* const HOOK_LOAD_DIRECTORY = "filelist_load_directory_hook";
+const char* const HOOK_LOAD_FILE = "filelist_load_file_hook";
+
+/** How long the hooks are asked about the items of one folder, in all. */
+const std::chrono::seconds FILTER_BUDGET(30);
+/** How many answers of the hooks are kept for a list. */
+const size_t FILTER_KEEP = 100000;
 
 /** A folder of a file list: "/" separated, starting and ending with "/". */
 std::string readAdcDirectory(const json& body, const std::string& field, bool required) {
@@ -167,7 +178,7 @@ int FilelistUtils::compareItems(const FilelistItem::Ptr& a, const FilelistItem::
 
 FilelistSessionApi::FilelistSessionApi(FilelistApi* parent, const FilelistEntry::Ptr& entry) :
 	EntityModule(parent, entry->getId()), parent(parent), entry(entry),
-	directoryView("filelist_view", this, FilelistUtils::propertyHandler, [entry] { return entry->getItems(); })
+	directoryView("filelist_view", this, FilelistUtils::propertyHandler, [this] { return getVisibleItems(); })
 {
 	createSubscriptions({ "filelist_updated" });
 
@@ -183,6 +194,59 @@ FilelistSessionApi::~FilelistSessionApi() {
 
 FilelistService& FilelistSessionApi::getService() const noexcept {
 	return parent->getService();
+}
+
+std::vector<FilelistItem::Ptr> FilelistSessionApi::getVisibleItems() {
+	auto items = entry->getItems();
+
+	auto& server = *session->getServer();
+	auto& hooks = server.getHooks();
+	const bool directoryHook = hooks.hasSubscribers(HOOK_LOAD_DIRECTORY);
+	const bool fileHook = hooks.hasSubscribers(HOOK_LOAD_FILE);
+	if(!directoryHook && !fileHook) {
+		// What a hook that has left said doesn't count for the next one.
+		std::unique_lock<std::mutex> l(entry->filterMutex, std::try_to_lock);
+		if(l.owns_lock()) {
+			entry->filtered.clear();
+		}
+		return items;
+	}
+
+	const int directoryTimeout = static_cast<int>(server.getSettings().get(WebServerSettings::FILELIST_LOAD_DIRECTORY_HOOK_TIMEOUT).num());
+	const int fileTimeout = static_cast<int>(server.getSettings().get(WebServerSettings::FILELIST_LOAD_FILE_HOOK_TIMEOUT).num());
+	const auto until = std::chrono::steady_clock::now() + FILTER_BUDGET;
+
+	std::lock_guard<std::mutex> l(entry->filterMutex);
+	auto& filtered = entry->filtered;
+	std::vector<FilelistItem::Ptr> shown;
+	shown.reserve(items.size());
+	for(const auto& i: items) {
+		if(!(i->directory ? directoryHook : fileHook)) {
+			shown.push_back(i);
+			continue;
+		}
+
+		bool allowed = true;
+		const auto known = filtered.find(i->adcPath);
+		if(known != filtered.end()) {
+			allowed = known->second;
+		} else if(std::chrono::steady_clock::now() < until) {
+			const auto outcome = hooks.fire(i->directory ? HOOK_LOAD_DIRECTORY : HOOK_LOAD_FILE, i->directory ? directoryTimeout : fileTimeout, {
+				{ i->directory ? "directory" : "file", Serializer::serializeItem(i, FilelistUtils::propertyHandler) },
+				{ "filelist_id", entry->getId() }
+			});
+			allowed = !outcome.rejected;
+			if(filtered.size() >= FILTER_KEEP) {
+				filtered.clear();
+			}
+			filtered[i->adcPath] = allowed;
+		}
+
+		if(allowed) {
+			shown.push_back(i);
+		}
+	}
+	return shown;
 }
 
 int FilelistSessionApi::handleUpdateList(ApiRequest& request) {
@@ -235,7 +299,7 @@ int FilelistSessionApi::handleGetItems(ApiRequest& request) {
 
 	request.setResponseBody({
 		{ "list_path", location->path },
-		{ "items", Serializer::serializeFromPosition(start, count, entry->getItems(), [](const FilelistItem::Ptr& i) {
+		{ "items", Serializer::serializeFromPosition(start, count, getVisibleItems(), [](const FilelistItem::Ptr& i) {
 			return Serializer::serializeItem(i, FilelistUtils::propertyHandler);
 		}) }
 	});
@@ -283,7 +347,7 @@ void FilelistSessionApi::onLocationChanged() {
 
 // ---- FilelistApi -----------------------------------------------------------------------------------
 
-FilelistApi::FilelistApi(Session* s) : SubscribableApiModule(s, Access::FILELISTS_VIEW), strand(*this) {
+FilelistApi::FilelistApi(Session* s) : HookApiModule(s, Access::FILELISTS_VIEW, Access::FILELISTS_VIEW), strand(*this) {
 	createSubscriptions({
 		"filelist_created",
 		"filelist_removed",
@@ -292,6 +356,9 @@ FilelistApi::FilelistApi(Session* s) : SubscribableApiModule(s, Access::FILELIST
 		"filelist_directory_download_processed",
 		"filelist_directory_download_failed"
 	});
+
+	createHook(HOOK_LOAD_DIRECTORY);
+	createHook(HOOK_LOAD_FILE);
 
 	handler(Access::FILELISTS_VIEW, METHOD_GET, {}, &FilelistApi::handleGetLists);
 	handler(Access::FILELISTS_EDIT, METHOD_POST, {}, &FilelistApi::handlePostList);

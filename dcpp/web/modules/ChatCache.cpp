@@ -196,6 +196,12 @@ json chatCommandEvent(const std::string& text, const Session& session) {
 ChatEntryPtr ChatCache::addChat(const std::string& text, const json& from, const json& to, const json& replyTo,
 	bool thirdPerson, bool fromUser, time_t time, const std::string& myNick, bool read)
 {
+	return add(makeChat(text, from, to, replyTo, thirdPerson, fromUser, time, myNick, read));
+}
+
+ChatEntryPtr ChatCache::makeChat(const std::string& text, const json& from, const json& to, const json& replyTo,
+	bool thirdPerson, bool fromUser, time_t time, const std::string& myNick, bool read)
+{
 	auto e = std::make_shared<ChatEntry>();
 	e->id = messageIdCounter++;
 	e->kind = ChatEntry::CHAT;
@@ -211,7 +217,58 @@ ChatEntryPtr ChatCache::addChat(const std::string& text, const json& from, const
 	e->hasMention = std::any_of(e->highlights.begin(), e->highlights.end(), [](const ChatHighlight& h) {
 		return h.type == ChatHighlight::USER;
 	});
-	return add(e);
+	return e;
+}
+
+bool ChatCache::applyIncomingHook(HookService& hooks, const std::string& hookId, int timeoutSeconds, ChatEntry& entry) {
+	if(!hooks.hasSubscribers(hookId)) {
+		return true;
+	}
+
+	const auto outcome = hooks.fire(hookId, timeoutSeconds, serialize(entry));
+	if(outcome.rejected) {
+		return false;
+	}
+
+	for(const auto& answer: outcome.answers) {
+		if(!answer.data.is_object() || !answer.data.contains("highlights") || !answer.data["highlights"].is_array()) {
+			continue;
+		}
+
+		for(const auto& item: answer.data["highlights"]) {
+			if(!item.is_object() || !item.contains("type") || !item["type"].is_string() ||
+				!item.contains("start") || !item["start"].is_number_unsigned() ||
+				!item.contains("end") || !item["end"].is_number_unsigned())
+			{
+				continue;
+			}
+
+			const auto type = item["type"].get<std::string>();
+			const auto start = item["start"].get<size_t>();
+			const auto end = item["end"].get<size_t>();
+			// A range outside the text (or a type nobody knows) is not drawn.
+			if(end > entry.text.size() || end <= start) {
+				continue;
+			}
+
+			ChatHighlight h;
+			if(type == "link_text") h.type = ChatHighlight::LINK_TEXT;
+			else if(type == "link_url") h.type = ChatHighlight::LINK_URL;
+			else if(type == "bold") h.type = ChatHighlight::BOLD;
+			else if(type == "user") h.type = ChatHighlight::USER;
+			else continue;
+
+			h.id = highlightIdCounter++;
+			h.start = start;
+			h.end = end;
+			h.text = entry.text.substr(start, end - start);
+			h.tag = item.contains("tag") && item["tag"].is_string() ? item["tag"].get<std::string>() : answer.subscriber.id;
+			entry.highlights.push_back(h);
+		}
+	}
+
+	std::sort(entry.highlights.begin(), entry.highlights.end(), [](const ChatHighlight& a, const ChatHighlight& b) { return a.start < b.start; });
+	return true;
 }
 
 ChatEntryPtr ChatCache::addStatus(const std::string& text, LogMessage::Severity severity, const std::string& type,

@@ -92,7 +92,7 @@ ShareApi::ShareApi(Session* s) : SubscribableApiModule(s, Access::SHARE_VIEW), s
 	handler(Access::SHARE_VIEW, METHOD_GET, { Param::exact("files"), Param::base32("id_param") }, &ShareApi::handleGetFilesByTTH);
 
 	handler(Access::SHARE_EDIT, METHOD_POST, { Param::exact("refresh") }, &ShareApi::handleRefreshShare);
-	handler(Access::SHARE_EDIT, METHOD_DELETE, { Param::exact("refresh") }, &ShareApi::handleUnsupported);
+	handler(Access::SHARE_EDIT, METHOD_DELETE, { Param::exact("refresh") }, &ShareApi::handleAbortRefresh);
 	handler(Access::SHARE_EDIT, METHOD_POST, { Param::exact("refresh"), Param::exact("paths") }, &ShareApi::handleRefreshPaths);
 	handler(Access::SHARE_EDIT, METHOD_POST, { Param::exact("refresh"), Param::exact("virtual") }, &ShareApi::handleRefreshVirtualPath);
 
@@ -149,7 +149,7 @@ json ShareApi::serializeTempShare(const ShareManager::TempShareInfo& item) {
 	};
 }
 
-json ShareApi::serializeTask(uint32_t id, bool full, bool running) {
+json ShareApi::serializeTask(uint32_t id, bool full, bool running, bool canceled) {
 	json paths = json::array();
 	if(auto sm = ShareManager::getInstance()) {
 		for(const auto& d: sm->getDirectories()) {
@@ -161,7 +161,7 @@ json ShareApi::serializeTask(uint32_t id, bool full, bool running) {
 		{ "id", id },
 		{ "real_paths", paths },
 		{ "type", full ? "refresh_all" : "refresh_directories" },
-		{ "canceled", false },
+		{ "canceled", canceled },
 		{ "running", running },
 		{ "priority_type", "normal" }
 	};
@@ -513,7 +513,24 @@ int ShareApi::handleGetRefreshTasks(ApiRequest& request) {
 	return status::ok;
 }
 
+int ShareApi::handleAbortRefresh(ApiRequest& request) {
+	return answerFromCore(request, [keep = request.getSession()]() -> json {
+		if(auto sm = ShareManager::getInstance()) {
+			sm->abortRefresh();
+		}
+		return nullptr;
+	});
+}
+
 int ShareApi::handleAbortRefreshTask(ApiRequest& request) {
+	// One refresh runs at a time (the others wait as one request), so it is the only task that can stop.
+	const auto id = request.getTokenParam();
+	auto sm = ShareManager::getInstance();
+	if(sm && sm->isRefreshing() && id == lastTask.load()) {
+		sm->abortRefresh();
+		return status::no_content;
+	}
+
 	request.setResponseErrorStr("Refresh task " + request.getStringParam("id_param") + " was not found");
 	return status::bad_request;
 }
@@ -571,10 +588,12 @@ void ShareApi::on(ShareManagerListener::RefreshStarted, bool full) noexcept {
 void ShareApi::on(ShareManagerListener::RefreshCompleted) noexcept {
 	const auto id = lastTask.load();
 	const auto full = lastFull.load();
-	strand.post([this, id, full] {
+	const auto sm = ShareManager::getInstance();
+	const bool canceled = sm && sm->wasRefreshAborted();
+	strand.post([this, id, full, canceled] {
 		maybeSend("share_refresh_completed", [&] {
 			return json({
-				{ "task", serializeTask(id, full, false) },
+				{ "task", serializeTask(id, full, false, canceled) },
 				{ "results", {
 					{ "directory_counts", { { "skipped", 0 }, { "existing", 0 }, { "new", 0 } } },
 					{ "file_counts", { { "skipped", 0 }, { "existing", 0 }, { "new", 0 } } },

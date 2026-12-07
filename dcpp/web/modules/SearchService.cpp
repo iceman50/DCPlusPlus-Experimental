@@ -24,8 +24,10 @@
 #include <dcpp/util/text/StringTokenizer.h>
 #include <dcpp/util/text/Text.h>
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/WebServerSettings.h>
 #include <dcpp/web/api/Json.h>
 #include <dcpp/web/modules/HubService.h>
+#include <dcpp/web/modules/SearchApi.h>
 #include <dcpp/web/modules/QueueService.h>
 #include <dcpp/web/server/Timer.h>
 
@@ -36,6 +38,8 @@ namespace dcpp {
 namespace web {
 
 namespace {
+
+const std::string INCOMING_RESULT_HOOK = "search_incoming_user_result_hook";
 
 /** The searches waiting to be sent, at most; more than this and a client is asked to wait. */
 const size_t MAX_PENDING_SEARCHES = 50;
@@ -307,6 +311,17 @@ void SearchInstance::onSent(const std::string& searchToken, int sent) {
 	fire(SearchInstanceListener::HubSearchSent(), searchToken, sent);
 }
 
+bool SearchInstance::isResultOfSearch(const SearchResultPtr& r) const {
+	std::shared_ptr<const Search> s;
+	{
+		std::lock_guard<std::mutex> l(mutex);
+		s = current;
+	}
+
+	// NMDC results have no token; the rest have to be from this search.
+	return s && (r->getToken().empty() || r->getToken() == s->token);
+}
+
 void SearchInstance::onResult(const SearchResultPtr& r) {
 	std::shared_ptr<const Search> s;
 	{
@@ -422,7 +437,10 @@ void SearchInstance::onResult(const SearchResultPtr& r) {
 
 // ---- SearchService -------------------------------------------------------------------------------
 
-SearchService::SearchService(WebServerManager* server) : server(server) { }
+SearchService::SearchService(WebServerManager* server) : server(server),
+	resultTasks(std::make_shared<OrderedTasks>([server](std::function<void ()> f) { return server->addAsyncTask(std::move(f)); }, 5000))
+{
+}
 
 SearchService::~SearchService() {
 	stop();
@@ -743,7 +761,33 @@ void SearchService::pump() {
 }
 
 void SearchService::on(SearchManagerListener::SR, const SearchResultPtr& result) noexcept {
-	for(const auto& i: getInstances()) {
+	// A client that takes part in the hook may keep a result waiting; the thread of the network does not wait for it.
+	// While earlier results wait, the ones after them wait too (they are handled in order).
+	if((server->getHooks().hasSubscribers(INCOMING_RESULT_HOOK) || !resultTasks->idle()) &&
+		resultTasks->post([this, result] { handleResult(result); }))
+	{
+		return;
+	}
+
+	handleResult(result);
+}
+
+void SearchService::handleResult(const SearchResultPtr& result) {
+	auto all = getInstances();
+
+	// Only what a search would show is asked about; a client that rejects a result removes it from the searches.
+	if(server->getHooks().hasSubscribers(INCOMING_RESULT_HOOK) &&
+		std::any_of(all.begin(), all.end(), [&](const SearchInstance::Ptr& i) { return i->isResultOfSearch(result); }))
+	{
+		const auto outcome = server->getHooks().fire(INCOMING_RESULT_HOOK,
+			static_cast<int>(server->getSettings().get(WebServerSettings::SEARCH_INCOMING_USER_RESULT_HOOK_TIMEOUT).num()),
+			SearchSessionApi::serializeSearchResult(result));
+		if(outcome.rejected) {
+			return;
+		}
+	}
+
+	for(const auto& i: all) {
 		i->onResult(result);
 	}
 }

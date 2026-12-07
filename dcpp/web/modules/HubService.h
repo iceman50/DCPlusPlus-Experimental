@@ -23,6 +23,7 @@
 #include <dcpp/hub/ClientListener.h>
 #include <dcpp/hub/ClientManagerListener.h>
 #include <dcpp/message/ChatMessage.h>
+#include <dcpp/web/api/OrderedTasks.h>
 #include <dcpp/web/modules/ChatCache.h>
 #include <dcpp/web/modules/HubUser.h>
 
@@ -84,6 +85,8 @@ public:
 
 	const std::shared_ptr<HubLabel>& getLabel() const noexcept { return label; }
 	ChatCache& getChat() noexcept { return chat; }
+	/** Where the messages that come in are handled while a hook is asked about them (see HubService::deliverIncoming). */
+	const std::shared_ptr<OrderedTasks>& getIncomingTasks() const noexcept { return incoming; }
 
 	Snapshot getSnapshot() const;
 	Counts getCounts() const;
@@ -104,6 +107,7 @@ private:
 	const bool webOwned;
 	const std::shared_ptr<HubLabel> label;
 	ChatCache chat;
+	std::shared_ptr<OrderedTasks> incoming;
 
 	mutable std::mutex mutex;
 	Snapshot snapshot;
@@ -157,6 +161,17 @@ public:
 class HubService : public Speaker<HubServiceListener>, private ClientManagerListener, private ClientListener {
 public:
 	explicit HubService(WebServerManager* server);
+
+	/**
+	 * Hand over a message that came in: it is shown (and told to the clients) once the clients that take
+	 * part in the incoming-message hook have had their say. With no hook it is done at once; with one it is
+	 * done in order on a worker, so a slow client doesn't keep the hub waiting. Messages of private chats
+	 * that came through the hub are handled with the hub's.
+	 * @param hookId the hook to ask
+	 * @param done what is done with the message when it was not rejected
+	 */
+	void deliverIncoming(const HubEntry::Ptr& hub, const ChatEntryPtr& message, const std::string& hookId,
+		std::function<void ()> done);
 	~HubService();
 
 	/** Start following the hubs (the ones that exist now and the ones that come). */
@@ -222,6 +237,7 @@ private:
 	void on(ClientListener::GetPassword, Client* c) noexcept override;
 	void on(ClientListener::HubUpdated, Client* c) noexcept override;
 	void on(ClientListener::Message, Client* c, const ChatMessage& message) noexcept override;
+	void completeIncoming(const HubEntry::Ptr& hub, const ChatEntryPtr& message);
 	void on(ClientListener::StatusMessage, Client* c, const std::string& message, int flags) noexcept override;
 	void on(ClientListener::HubFull, Client* c) noexcept override;
 	void on(ClientListener::NickTaken, Client* c) noexcept override;

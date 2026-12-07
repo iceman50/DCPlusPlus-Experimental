@@ -51,6 +51,7 @@ private:
 	int handleRefreshPaths(ApiRequest& request);
 	int handleRefreshVirtualPath(ApiRequest& request);
 	int handleGetRefreshTasks(ApiRequest& request);
+	int handleAbortRefresh(ApiRequest& request);
 	int handleAbortRefreshTask(ApiRequest& request);
 
 	int handleGetExcludes(ApiRequest& request);
@@ -62,7 +63,7 @@ private:
 
 	static json serializeItem(const ShareManager::ShareItemInfo& item);
 	static json serializeTempShare(const ShareManager::TempShareInfo& item);
-	static json serializeTask(uint32_t id, bool full, bool running);
+	static json serializeTask(uint32_t id, bool full, bool running, bool canceled = false);
 	/** Answer a refresh request: queue the roots' scan on the core thread. */
 	json refreshReply(bool queued) const;
 

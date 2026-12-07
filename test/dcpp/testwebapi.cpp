@@ -2325,8 +2325,11 @@ TEST_F(webhubs, share_roots_profiles_and_lookups) {
 	EXPECT_EQ(417, s.call("POST", "share/refresh/paths", { { "paths", json::array({ (base / "elsewhere").u8string() }) } })["code"]);
 	EXPECT_EQ(200, s.call("POST", "share/refresh/virtual", { { "path", "/Stuff/" } })["code"]);
 	EXPECT_EQ(400, s.call("DELETE", "share/refresh/tasks/12")["code"]);
-	EXPECT_EQ(501, s.call("DELETE", "share/refresh")["code"]);
 	EXPECT_TRUE(waitUntil([&] { return !s.call("GET", "share_roots/" + id)["data"]["status"]["id"].is_null() && s.call("GET", "share_roots/" + id)["data"]["status"]["id"] == "normal"; }));
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/refresh/tasks")["data"].empty(); }));
+	// With no refresh running there is nothing to stop (the stopping itself is tested with the share).
+	EXPECT_EQ(204, s.call("DELETE", "share/refresh")["code"]);
+	EXPECT_EQ(400, s.call("DELETE", "share/refresh/tasks/" + std::to_string(completed["data"]["task"]["id"].get<int>()))["code"]);
 
 	// Rename, then remove
 	auto renamed = s.call("PATCH", "share_roots/" + id, { { "virtual_name", "Renamed" } });
@@ -3181,6 +3184,201 @@ TEST_F(webhubs, partial_file_lists_are_asked_for_one_folder_at_a_time) {
 	QueueManager::getInstance()->fire(QueueManagerListener::BackgroundPartialList(), hinted, "this is not a list", string());
 	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "download_failed"; }, 10000));
 	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+
+	// The hooks of a client decide what a folder shows: a file that is rejected is left out, and each is asked once.
+	WsClient h;
+	ASSERT_TRUE(h.open(port));
+	ASSERT_EQ(200, h.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	const string hook = "filelist_load_file_hook";
+	ASSERT_EQ(204, h.call("POST", "filelists/hooks/" + hook, { { "id", "test" }, { "name", "Test hook" } })["code"]);
+	opened = s.call("POST", "filelists", { { "user", adcJson }, { "directory", "/Hooked/" } });
+	ASSERT_EQ(200, opened["code"]) << opened.dump();
+	answer("/Hooked/", "<Directory Name=\"Sub\" Incomplete=\"1\" Size=\"20\" Files=\"1\" Directories=\"0\"/><File Name=\"a.mp3\" Size=\"10\" TTH=\"" + tthA +
+		"\"/><File Name=\"b.mp3\" Size=\"10\" TTH=\"" + tthB + "\"/>");
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000));
+
+	const int itemsCall = s.send("GET", path + "/items/0/10");
+	std::set<string> asked;
+	for(int i = 0; i < 2; ++i) {
+		auto ask = h.event(hook);
+		ASSERT_FALSE(ask.is_null());
+		const string name = ask["data"]["file"]["name"];
+		asked.insert(name);
+		EXPECT_EQ(id, ask["data"]["filelist_id"]);
+		const string how = name == "b.mp3" ? "reject" : "resolve";
+		const json body = name == "b.mp3" ? json({ { "reject_id", "no" }, { "message", "Not wanted" } }) : json::object();
+		EXPECT_EQ(204, h.call("POST", "filelists/hooks/" + hook + "/" + std::to_string(ask["completion_id"].get<int>()) + "/" + how, body)["code"]);
+	}
+	EXPECT_EQ((std::set<string>{ "a.mp3", "b.mp3" }), asked);
+	items = s.wait(itemsCall);
+	ASSERT_EQ(200, items["code"]) << items.dump();
+	ASSERT_EQ(2u, items["data"]["items"].size());
+	EXPECT_EQ("Sub", items["data"]["items"][0]["name"]);
+	EXPECT_EQ("a.mp3", items["data"]["items"][1]["name"]);
+	items = s.call("GET", path + "/items/0/10");
+	EXPECT_EQ(2u, items["data"]["items"].size());
+	EXPECT_TRUE(h.event(hook, 300).is_null());
+
+	ASSERT_EQ(204, h.call("DELETE", "filelists/hooks/" + hook)["code"]);
+	EXPECT_EQ(3u, s.call("GET", path + "/items/0/10")["data"]["items"].size());
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+
+	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, incoming_messages_and_results_wait_for_the_clients_that_take_part_in_hooks) {
+	ConnectionManager::newInstance();
+	DownloadManager::newInstance();
+	std::shared_ptr<void> connections(nullptr, [](void*) {
+		WebServerManager::getInstance()->stop();
+		DownloadManager::deleteInstance();
+		ConnectionManager::deleteInstance();
+	});
+	startServer();
+	WsClient s, c;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_TRUE(c.open(port));
+	for(auto* w: { &s, &c }) {
+		ASSERT_EQ(200, w->call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	}
+	ASSERT_EQ(204, c.call("POST", "hubs/listeners/hub_message")["code"]);
+	ASSERT_EQ(204, c.call("POST", "private_chat/listeners/private_chat_message")["code"]);
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	client->fire(ClientListener::Connected(), client);
+	auto alice = ClientManager::getInstance()->findLegacyUser("alice");
+	ASSERT_TRUE(alice.user);
+	ASSERT_TRUE(waitUntil([&] { return c.call("GET", "hubs")["data"].size() == 1; }));
+	const string hubPath = "hubs/" + std::to_string(client->getUniqueId());
+
+	// The words of the chat messages the hub shows
+	auto shown = [&] {
+		std::vector<string> found;
+		const auto listed = c.call("GET", hubPath + "/messages/50");
+		for(const auto& m: listed["data"]) {
+			if(m.contains("chat_message")) {
+				found.push_back(m["chat_message"]["text"]);
+			}
+		}
+		return found;
+	};
+	auto answer = [&](const string& module, const string& hook, const json& ask, const string& how, const json& body = json::object()) {
+		return s.call("POST", module + "/hooks/" + hook + "/" + std::to_string(ask["completion_id"].get<int>()) + "/" + how, body)["code"].get<int>();
+	};
+
+	// With no one in the hook the message is shown at once.
+	client->emulateCommand("<alice> first");
+	auto msg = c.event("hub_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ("first", msg["data"]["text"]);
+
+	const string hook = "hub_incoming_message_hook";
+	ASSERT_EQ(204, s.call("POST", "hubs/hooks/" + hook, { { "id", "test" }, { "name", "Test hook" } })["code"]);
+
+	// The message waits for the answer, and the one after it for that. A highlight that is sent is added.
+	client->emulateCommand("<alice> second http://example.com/ bye");
+	client->emulateCommand("<alice> third");
+	auto ask = s.event(hook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("second http://example.com/ bye", ask["data"]["text"]);
+	EXPECT_EQ("alice", ask["data"]["from"]["nick"]);
+	EXPECT_EQ(std::vector<string>{ "first" }, shown());
+	EXPECT_TRUE(s.event(hook, 300).is_null());
+	EXPECT_EQ(204, answer("hubs", hook, ask, "resolve", { { "highlights", json::array({
+		{ { "type", "bold" }, { "start", 0 }, { "end", 6 } },
+		{ { "type", "bold" }, { "start", 3 }, { "end", 99 } },
+		{ { "type", "no_such_type" }, { "start", 0 }, { "end", 2 } } }) } }));
+	msg = c.event("hub_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ("second http://example.com/ bye", msg["data"]["text"]);
+	ASSERT_EQ(2u, msg["data"]["highlights"].size());
+	EXPECT_EQ("bold", msg["data"]["highlights"][0]["type"]);
+	EXPECT_EQ("second", msg["data"]["highlights"][0]["text"]);
+	EXPECT_EQ("test", msg["data"]["highlights"][0]["tag"]);
+	EXPECT_EQ("link_url", msg["data"]["highlights"][1]["type"]);
+
+	// Rejecting drops the message (for the web view)
+	ask = s.event(hook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("third", ask["data"]["text"]);
+	EXPECT_EQ(204, answer("hubs", hook, ask, "reject", { { "reject_id", "no" }, { "message", "Not wanted" } }));
+	client->emulateCommand("<alice> fourth");
+	ask = s.event(hook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ(204, answer("hubs", hook, ask, "resolve"));
+	msg = c.event("hub_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ("fourth", msg["data"]["text"]);
+	EXPECT_EQ((std::vector<string>{ "first", "second http://example.com/ bye", "fourth" }), shown());
+
+	// A subscriber that leaves while it is asked doesn't hold the message back.
+	client->emulateCommand("<alice> fifth");
+	ask = s.event(hook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ(204, s.call("DELETE", "hubs/hooks/" + hook)["code"]);
+	msg = c.event("hub_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ("fifth", msg["data"]["text"]);
+
+	// Private chats: the chat is opened when the message was let through.
+	const string privateHook = "private_chat_incoming_message_hook";
+	ASSERT_EQ(204, s.call("POST", "private_chat/hooks/" + privateHook, { { "id", "test" }, { "name", "Test hook" } })["code"]);
+	client->emulateCommand("$To: me From: alice $<alice> psst");
+	ask = s.event(privateHook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("psst", ask["data"]["text"]);
+	EXPECT_EQ("alice", ask["data"]["reply_to"]["nick"]);
+	EXPECT_TRUE(s.call("GET", "private_chat")["data"].empty());
+	EXPECT_EQ(204, answer("private_chat", privateHook, ask, "reject", { { "reject_id", "no" }, { "message", "Not wanted" } }));
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "private_chat")["data"].empty(); }));
+	client->emulateCommand("$To: me From: alice $<alice> psst again");
+	ask = s.event(privateHook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ(204, answer("private_chat", privateHook, ask, "resolve"));
+	msg = c.event("private_chat_message");
+	ASSERT_FALSE(msg.is_null());
+	EXPECT_EQ("psst again", msg["data"]["text"]);
+	EXPECT_EQ(1u, s.call("GET", "private_chat")["data"].size());
+	EXPECT_EQ(204, s.call("DELETE", "private_chat/hooks/" + privateHook)["code"]);
+
+	// Search results of a search of the web interface
+	auto created = s.call("POST", "search", { { "expiration", 0 } });
+	ASSERT_EQ(200, created["code"]) << created.dump();
+	const string searchPath = "search/" + std::to_string(created["data"]["id"].get<int>());
+	auto sent = s.call("POST", searchPath + "/hub_search", { { "query", { { "pattern", "linux iso" } } } });
+	ASSERT_EQ(200, sent["code"]) << sent.dump();
+	const string searchId = sent["data"]["search_id"];
+	const string resultHook = "search_incoming_user_result_hook";
+	ASSERT_EQ(204, s.call("POST", "search/hooks/" + resultHook, { { "id", "test" }, { "name", "Test hook" } })["code"]);
+
+	auto result = [&](const string& file, const string& token) {
+		SearchResultPtr sr(new SearchResult(HintedUser(alice.user, "dchub://127.0.0.1:1"), SearchResult::TYPE_FILE, 3, 2, 1000, file, "hub",
+			"192.0.2.5", TTHValue(testTTH(file.back())), token, Style()));
+		SearchManager::getInstance()->fire(SearchManagerListener::SR(), sr);
+	};
+
+	result("Share\\linux iso A", searchId);
+	result("Share\\linux iso B", searchId);
+	// A result of someone else's search is not asked about
+	result("Share\\linux iso C", "another search");
+	ask = s.event(resultHook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("linux iso A", ask["data"]["name"]);
+	EXPECT_EQ("alice", ask["data"]["user"]["nicks"]);
+	EXPECT_EQ(204, answer("search", resultHook, ask, "resolve"));
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", searchPath)["data"]["result_count"] == 1; }));
+
+	ask = s.event(resultHook);
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("linux iso B", ask["data"]["name"]);
+	EXPECT_EQ(204, answer("search", resultHook, ask, "reject", { { "reject_id", "no" }, { "message", "Not wanted" } }));
+	EXPECT_TRUE(s.event(resultHook, 300).is_null());
+	EXPECT_EQ(1, s.call("GET", searchPath)["data"]["result_count"]);
+
+	ASSERT_EQ(204, s.call("DELETE", "search/hooks/" + resultHook)["code"]);
+	result("Share\\linux iso D", searchId);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", searchPath)["data"]["result_count"] == 2; }));
 
 	ClientManager::getInstance()->putClient(client);
 }

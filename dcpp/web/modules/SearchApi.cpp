@@ -506,7 +506,8 @@ void SearchSessionApi::onHubSearchSent(const std::string& searchToken, int sent)
 
 // ---- SearchApi -----------------------------------------------------------------------------------
 
-SearchApi::SearchApi(Session* s) : SubscribableApiModule(s, Access::SEARCH), strand(*this) {
+SearchApi::SearchApi(Session* s) : HookApiModule(s, Access::SEARCH, Access::SEARCH), strand(*this) {
+	createHook("search_incoming_user_result_hook");
 	createSubscriptions({
 		"search_instance_created",
 		"search_instance_removed",

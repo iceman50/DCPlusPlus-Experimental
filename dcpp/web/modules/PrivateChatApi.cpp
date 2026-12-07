@@ -216,6 +216,7 @@ int PrivateChatSessionApi::handleGetHighlight(ApiRequest& request) {
 // ---- PrivateChatApi ------------------------------------------------------------------------------
 
 PrivateChatApi::PrivateChatApi(Session* s) : HookApiModule(s, Access::PRIVATE_CHAT_VIEW, Access::PRIVATE_CHAT_EDIT), strand(*this) {
+	createHook("private_chat_incoming_message_hook");
 	createHook("private_chat_outgoing_message_hook");
 	createSubscriptions({ "private_chat_created", "private_chat_removed", "private_chat_updated", "private_chat_message", "private_chat_status",
 		"private_chat_text_command" });

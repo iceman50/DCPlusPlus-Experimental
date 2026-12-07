@@ -20,6 +20,7 @@
 
 #include <dcpp/web/api/AsyncStrand.h>
 #include <dcpp/web/api/EntityModule.h>
+#include <dcpp/web/api/HookApiModule.h>
 #include <dcpp/web/api/ListViewController.h>
 #include <dcpp/web/modules/SearchService.h>
 
@@ -108,7 +109,7 @@ private:
 };
 
 /** "search": the searches a client has open, their results and the search types. */
-class SearchApi : public SubscribableApiModule, private SearchServiceListener {
+class SearchApi : public HookApiModule, private SearchServiceListener {
 public:
 	explicit SearchApi(Session* session);
 	~SearchApi() override;

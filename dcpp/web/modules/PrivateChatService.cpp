@@ -165,17 +165,6 @@ void PrivateChatService::on(HubServiceListener::PrivateMessage, const HubEntry::
 		return;
 	}
 
-	auto chat = open(other, hub->getUrl());
-	if(!chat) {
-		return;
-	}
-
-	// A message that comes through another hub moves the conversation there.
-	if(!fromSelf && Util::stricmp(chat->getHubUrl(), hub->getUrl()) != 0) {
-		chat->setHubUrl(hub->getUrl());
-		fire(PrivateChatServiceListener::ChatUpdated(), chat, std::set<std::string>{ "user" });
-	}
-
 	bool fromUser = true;
 	if(auto u = hub->findUserByCid(message.from->getCID().toBase32())) {
 		auto d = u->getData();
@@ -187,9 +176,25 @@ void PrivateChatService::on(HubServiceListener::PrivateMessage, const HubEntry::
 	const auto replyTo = HubService::serializeUserForChat(hub, message.replyTo, std::string());
 	const auto myNick = hub->getSnapshot().myNick;
 
-	auto e = chat->getChat().addChat(HubService::messageBody(message), from, to, replyTo, message.thirdPerson,
+	auto e = ChatCache::makeChat(HubService::messageBody(message), from, to, replyTo, message.thirdPerson,
 		fromUser, message.timestamp, fromSelf ? std::string() : myNick, fromSelf);
-	fire(PrivateChatServiceListener::ChatMessageAdded(), chat, e);
+
+	// The chat is opened (and the message shown) when the clients that take part in the hook have let it through.
+	server->getHubService().deliverIncoming(hub, e, "private_chat_incoming_message_hook", [this, hub, other, fromSelf, e] {
+		auto chat = open(other, hub->getUrl());
+		if(!chat) {
+			return;
+		}
+
+		// A message that comes through another hub moves the conversation there.
+		if(!fromSelf && Util::stricmp(chat->getHubUrl(), hub->getUrl()) != 0) {
+			chat->setHubUrl(hub->getUrl());
+			fire(PrivateChatServiceListener::ChatUpdated(), chat, std::set<std::string>{ "user" });
+		}
+
+		chat->getChat().add(e);
+		fire(PrivateChatServiceListener::ChatMessageAdded(), chat, e);
+	});
 }
 
 void PrivateChatService::userChanged(const std::string& cid) {
