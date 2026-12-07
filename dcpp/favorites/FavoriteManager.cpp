@@ -782,6 +782,27 @@ FavoriteHubEntryList FavoriteManager::getShareProfilesWith(const StringList& dir
 	return result;
 }
 
+std::vector<std::pair<std::set<string>, StringList>> FavoriteManager::getShareProfileSummaries() const {
+	std::vector<std::pair<std::set<string>, StringList>> result;
+	Lock l(cs);
+	for(auto hub: favoriteHubs) {
+		if(!hub->hasShareProfile()) {
+			continue;
+		}
+
+		const auto& directories = hub->getShareDirectories();
+		auto i = std::find_if(result.begin(), result.end(), [&directories](const std::pair<std::set<string>, StringList>& p) {
+			return p.first == directories;
+		});
+		if(i == result.end()) {
+			result.emplace_back(directories, StringList { hub->getServer() });
+		} else {
+			i->second.push_back(hub->getServer());
+		}
+	}
+	return result;
+}
+
 void FavoriteManager::addShareDirectory(FavoriteHubEntry* entry, const string& directory) {
 	{
 		Lock l(cs);

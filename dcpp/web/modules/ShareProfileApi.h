@@ -20,12 +20,19 @@
 
 #include <dcpp/web/api/ApiModule.h>
 
+#include <set>
+#include <string>
+#include <vector>
+
 namespace dcpp {
 namespace web {
 
 /**
- * "share_profiles": this client has one share, so there is one profile (the default, id 0). Reading it works
- * like the reference API; adding, changing and removing profiles isn't available.
+ * "share_profiles": the share profiles of the reference API. This client has one share, and a favorite hub
+ * may share some of its folders instead of all of them. So the profiles are the default (id 0, everything)
+ * and one for each different set of folders that favorite hubs share. The custom ones are made up from the
+ * favorite hubs: they are read here, and changed in the hubs' share settings, so adding, changing and
+ * removing profiles isn't available.
  */
 class ShareProfileApi : public SubscribableApiModule {
 public:
@@ -36,6 +43,14 @@ public:
 	static json serializeProfile();
 	/** The profile as other items name it: { id, str }. */
 	static json serializeProfileSimple();
+	/** The profile a hub shares with: the default, or the custom one of its favorite. */
+	static json serializeProfileSimple(const std::string& hubUrl);
+	/** The profiles a shared folder is in, as { id, str }: the default and the custom ones that have the folder. */
+	static json serializeRootProfiles(const std::string& realPath);
+	/** Whether the number is the id of a profile (the default, or a custom one). */
+	static bool isProfile(int id);
+	/** Whether the shared folder is in the profile with the id. */
+	static bool isRootInProfile(const std::string& realPath, int id);
 
 private:
 	int handleGetProfiles(ApiRequest& request);
@@ -43,6 +58,19 @@ private:
 	int handleGetDefaultProfile(ApiRequest& request);
 	int handleSetDefaultProfile(ApiRequest& request);
 	int handleUnsupported(ApiRequest& request);
+
+	/** A profile made from the shared folders of favorite hubs. */
+	struct Custom {
+		int id;
+		std::string name;
+		std::set<std::string> directories;
+		/** A hub that has it (its size and files are what that hub shares). */
+		std::string hubUrl;
+	};
+	static std::vector<Custom> getCustomProfiles();
+	static int idOf(const std::set<std::string>& directories);
+	static std::string nameOf(const std::set<std::string>& directories);
+	static json serializeCustom(const Custom& profile);
 };
 
 }

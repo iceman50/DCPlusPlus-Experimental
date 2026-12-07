@@ -57,7 +57,7 @@ std::string lastFolder(const std::string& path) {
 	return slash == std::string::npos ? trimmed : trimmed.substr(slash + 1);
 }
 
-/** The profile ids a request lists; only the one profile there is can be named. */
+/** The profile ids a request lists: the default, or one made from the favorite hubs (those are not changed here). */
 void checkProfiles(const json& body) {
 	auto i = body.find("profiles");
 	if(i == body.end() || i->is_null()) {
@@ -69,7 +69,7 @@ void checkProfiles(const json& body) {
 	}
 
 	for(const auto& p: *i) {
-		if(!p.is_number_integer() || p.get<int>() != ShareProfileApi::DEFAULT_PROFILE) {
+		if(!p.is_number_integer() || !ShareProfileApi::isProfile(p.get<int>())) {
 			JsonUtil::throwError("profiles", JsonException::ERROR_INVALID, "Share profile " + p.dump() + " was not found");
 		}
 	}
@@ -140,7 +140,7 @@ json ShareRootUtils::serializeProperty(const ShareRootItem::Ptr& item, int prope
 	const auto d = item->getData();
 	switch(property) {
 	case PROP_PROFILES:
-		return json::array({ ShareProfileApi::serializeProfileSimple() });
+		return ShareProfileApi::serializeRootProfiles(item->getPath());
 	case PROP_STATUS:
 		return { { "id", stateId(d.state) }, { "str", stateText(d.state) }, { "refresh_task_id", json() } };
 	case PROP_TYPE:
@@ -188,8 +188,8 @@ int ShareRootUtils::compareItems(const ShareRootItem::Ptr& a, const ShareRootIte
 	return 0;
 }
 
-bool ShareRootUtils::filterItem(const ShareRootItem::Ptr&, int property, const StringMatch&, double number) {
-	return property == PROP_PROFILES && static_cast<int>(number) == ShareProfileApi::DEFAULT_PROFILE;
+bool ShareRootUtils::filterItem(const ShareRootItem::Ptr& item, int property, const StringMatch&, double number) {
+	return property == PROP_PROFILES && ShareProfileApi::isRootInProfile(item->getPath(), static_cast<int>(number));
 }
 
 // ---- ShareRootApi --------------------------------------------------------------------------------

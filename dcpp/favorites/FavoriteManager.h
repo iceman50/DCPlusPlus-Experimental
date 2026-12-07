@@ -104,6 +104,9 @@ public:
 	/** The favorites whose share profile has every one of these shared folders, so that they share
 	 * the virtual folder the folders make up. None for an empty list. */
 	FavoriteHubEntryList getShareProfilesWith(const StringList& directories) const;
+	/** The different share profiles of the favorite hubs: the shared folders of each, and the (first) address of
+	 * every hub that has it. Copies, so they can be read from any thread. */
+	std::vector<std::pair<std::set<string>, StringList>> getShareProfileSummaries() const;
 	/** Add a shared folder to a favorite's share profile; nothing for a favorite that is gone or
 	 * has no profile. */
 	void addShareDirectory(FavoriteHubEntry* entry, const string& directory);

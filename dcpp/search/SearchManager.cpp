@@ -535,6 +535,7 @@ void SearchManager::respond(const AdcCommand& cmd, const OnlineUser& user) {
 
 	auto results = ShareManager::getInstance()->search(cmd.getParameters(), user.getIdentity().isUdpActive() ? 10 : 5,
 		user.getClient().getHubUrl());
+	fire(SearchManagerListener::IncomingAdcSearch(), &user.getClient(), user, cmd.getParameters(), results);
 	if(results.empty())
 		return;
 

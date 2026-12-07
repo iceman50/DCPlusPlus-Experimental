@@ -475,7 +475,7 @@ json HubApi::serializeHub(const HubEntry::Ptr& hub) {
 		{ "message_counts", hub->getChat().serializeCounts() },
 		{ "encryption", s.secure ? json({ { "str", s.tlsInfo }, { "trusted", s.trusted } }) : json() },
 		{ "settings", serializeSettings(s) },
-		{ "share_profile", ShareProfileApi::serializeProfileSimple() }
+		{ "share_profile", ShareProfileApi::serializeProfileSimple(hub->getUrl()) }
 	};
 }
 

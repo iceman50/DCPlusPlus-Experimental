@@ -30,6 +30,17 @@ public:
 
 	typedef X<0> SR;
 	virtual void on(SR, const SearchResultPtr&) noexcept = 0;
+
+	/**
+	 * Another user searched the share through an ADC hub. Fired from the thread of the hub, with what the
+	 * share found (it may be nothing); the listener must be quick.
+	 * @param params the parameters of the search command
+	 */
+	typedef X<1> IncomingAdcSearch;
+	virtual void on(IncomingAdcSearch, const Client*, const OnlineUser&, const StringList& /* params */, const SearchResultList&) noexcept { }
+	/** The same for a search of an NMDC hub: the search string ("$" between words), size mode, size and file type. */
+	typedef X<2> IncomingNmdcSearch;
+	virtual void on(IncomingNmdcSearch, const Client*, const string&, int /* searchType */, int64_t /* size */, int /* fileType */, const SearchResultList&) noexcept { }
 };
 
 } // namespace dcpp

@@ -22,6 +22,7 @@
 #include <dcpp/hub/ClientManager.h>
 #include <dcpp/queue/QueueManager.h>
 #include <dcpp/search/SearchManager.h>
+#include <dcpp/user/OnlineUser.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/share/ShareManager.h>
 #include <dcpp/util/Util.h>
@@ -32,6 +33,7 @@
 #include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/DownloadUtils.h>
 #include <dcpp/web/modules/FileTypeUtils.h>
+#include <dcpp/web/modules/HubApi.h>
 #include <dcpp/web/modules/HubUser.h>
 #include <dcpp/web/modules/UserUtils.h>
 
@@ -534,9 +536,16 @@ SearchApi::SearchApi(Session* s) : HookApiModule(s, Access::SEARCH, Access::SEAR
 	for(const auto& i: service.getInstances()) {
 		addChild(i);
 	}
+
+	if(auto sm = SearchManager::getInstance()) {
+		sm->addListener(this);
+	}
 }
 
 SearchApi::~SearchApi() {
+	if(auto sm = SearchManager::getInstance()) {
+		sm->removeListener(this);
+	}
 	getService().removeListener(this);
 
 	if(session->getSessionType() != Session::TYPE_BASIC_AUTH) {
@@ -695,6 +704,121 @@ void SearchApi::on(SearchServiceListener::InstanceRemoved, const SearchInstance:
 void SearchApi::on(SearchServiceListener::TypesChanged) noexcept {
 	strand.post([this] {
 		maybeSend("search_types_updated", [] { return json(); });
+	});
+}
+
+// ---- Incoming searches -----------------------------------------------------------------------------
+
+namespace {
+
+/** The query of an incoming search as the API shows it. */
+json makeQuery(const std::string& pattern, const std::string& fileType, int64_t minSize, int64_t maxSize,
+	const StringList& extensions, const StringList& excluded)
+{
+	return {
+		{ "pattern", pattern },
+		{ "min_size", minSize >= 0 ? json(minSize) : json() },
+		{ "max_size", maxSize >= 0 ? json(maxSize) : json() },
+		{ "file_type", fileType },
+		{ "extensions", extensions },
+		{ "excluded", excluded }
+	};
+}
+
+json adcQuery(const StringList& params) {
+	std::string include, root, fileType = "any";
+	StringList extensions, excluded;
+	int64_t minSize = -1, maxSize = -1;
+
+	for(const auto& p: params) {
+		if(p.size() < 2) {
+			continue;
+		}
+
+		const auto value = p.substr(2);
+		const auto code = p.substr(0, 2);
+		if(code == "AN") {
+			include += (include.empty() ? "" : " ") + value;
+		} else if(code == "NO") {
+			excluded.push_back(value);
+		} else if(code == "EX") {
+			extensions.push_back(value);
+		} else if(code == "GE") {
+			minSize = Util::toInt64(value);
+		} else if(code == "LE") {
+			maxSize = Util::toInt64(value);
+		} else if(code == "EQ") {
+			minSize = maxSize = Util::toInt64(value);
+		} else if(code == "TR") {
+			root = value;
+		} else if(code == "TY") {
+			fileType = value == "1" ? "file" : (value == "2" ? "directory" : "any");
+		}
+	}
+
+	if(!root.empty()) {
+		return makeQuery(root, "tth", minSize, maxSize, extensions, excluded);
+	}
+	return makeQuery(include, fileType, minSize, maxSize, extensions, excluded);
+}
+
+json nmdcQuery(const std::string& search, int searchType, int64_t size, int fileType) {
+	// The words of the search are separated with "$".
+	std::string pattern = search;
+	std::replace(pattern.begin(), pattern.end(), '$', ' ');
+
+	std::string type = "any";
+	if(fileType == SearchManager::TYPE_TTH) {
+		type = "tth";
+		if(pattern.compare(0, 4, "TTH:") == 0) {
+			pattern = pattern.substr(4);
+		}
+	} else if(fileType == SearchManager::TYPE_DIRECTORY) {
+		type = "directory";
+	} else if(fileType != SearchManager::TYPE_ANY) {
+		type = "file";
+	}
+
+	const int64_t minSize = searchType == SearchManager::SIZE_ATLEAST ? size : -1;
+	const int64_t maxSize = searchType == SearchManager::SIZE_ATMOST ? size : -1;
+	return makeQuery(pattern, type, minSize, maxSize, StringList(), StringList());
+}
+
+}
+
+void SearchApi::on(SearchManagerListener::IncomingAdcSearch, const Client* client, const OnlineUser& user, const StringList& params, const SearchResultList& results) noexcept {
+	// This runs on the thread of the hub for every search there is: only a client that listens costs anything.
+	if(!subscriptionActive("search_incoming_search")) {
+		return;
+	}
+
+	sendIncomingSearch(client, client->getHubUrl(), user.getUser(), adcQuery(params), results);
+}
+
+void SearchApi::on(SearchManagerListener::IncomingNmdcSearch, const Client* client, const std::string& search, int searchType, int64_t size, int fileType, const SearchResultList& results) noexcept {
+	if(!subscriptionActive("search_incoming_search")) {
+		return;
+	}
+
+	sendIncomingSearch(client, client->getHubUrl(), UserPtr(), nmdcQuery(search, searchType, size, fileType), results);
+}
+
+void SearchApi::sendIncomingSearch(const Client*, const std::string& hubUrl, const UserPtr& user, json query, const SearchResultList& results) {
+	strand.post([this, hubUrl, user, query = std::move(query), results] {
+		maybeSend("search_incoming_search", [&] {
+			auto hub = session->getServer()->getHubService().findByUrl(hubUrl);
+			auto list = json::array();
+			for(const auto& r: results) {
+				list.push_back(SearchSessionApi::serializeSearchResult(r));
+			}
+
+			return json({
+				{ "hub", hub ? HubApi::serializeHub(hub) : json() },
+				{ "user", user ? UserUtils::serializeHintedUser(user, hubUrl) : json() },
+				{ "results", list },
+				{ "query", query }
+			});
+		});
 	});
 }
 

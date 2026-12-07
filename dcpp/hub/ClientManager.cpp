@@ -582,6 +582,7 @@ void ClientManager::on(NmdcSearch, Client* aClient, const string& aSeeker, int a
 	}
 
 	auto l = ShareManager::getInstance()->search(aString, aSearchType, aSize, aFileType, isPassive ? 5 : 10, aClient->getHubUrl());
+	SearchManager::getInstance()->fire(SearchManagerListener::IncomingNmdcSearch(), aClient, aString, aSearchType, aSize, aFileType, l);
 //		dcdebug("Found %d items (%s)\n", l.size(), aString.c_str());
 	if(!l.empty()) {
 		if(isPassive) {

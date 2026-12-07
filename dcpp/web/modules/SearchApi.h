@@ -109,7 +109,7 @@ private:
 };
 
 /** "search": the searches a client has open, their results and the search types. */
-class SearchApi : public HookApiModule, private SearchServiceListener {
+class SearchApi : public HookApiModule, private SearchServiceListener, private SearchManagerListener {
 public:
 	explicit SearchApi(Session* session);
 	~SearchApi() override;
@@ -147,6 +147,13 @@ private:
 	void on(SearchServiceListener::InstanceCreated, const SearchInstance::Ptr& instance) noexcept override;
 	void on(SearchServiceListener::InstanceRemoved, const SearchInstance::Ptr& instance) noexcept override;
 	void on(SearchServiceListener::TypesChanged) noexcept override;
+
+	// SearchManagerListener: what other users search for in the share
+	void on(SearchManagerListener::SR, const SearchResultPtr&) noexcept override { }
+	void on(SearchManagerListener::IncomingAdcSearch, const Client* client, const OnlineUser& user, const StringList& params, const SearchResultList& results) noexcept override;
+	void on(SearchManagerListener::IncomingNmdcSearch, const Client* client, const std::string& search, int searchType, int64_t size, int fileType, const SearchResultList& results) noexcept override;
+	/** Tell the client that listens (on the strand); the query is the "query" of the event. */
+	void sendIncomingSearch(const Client* client, const std::string& hubUrl, const UserPtr& user, json query, const SearchResultList& results);
 
 	AsyncStrand strand;
 	mutable std::mutex childMutex;

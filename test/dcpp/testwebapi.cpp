@@ -827,9 +827,14 @@ TEST_F(webapi, a_socket_that_never_logs_in_is_closed) {
 	ASSERT_TRUE(c.upgrade("/api/v1/"));
 	ASSERT_TRUE(waitUntil([&] { return manager().getServer().connectionCount() == 1; }));
 
-	manager().runMaintenance(GET_TICK() + (WebServerManager::socketAuthTimeoutSeconds + 5) * 1000ull, GET_TIME());
+	// The server may still be registering the socket when the client sees it, so ask again until it is closed.
 	WebClient::Frame f;
-	ASSERT_TRUE(c.readFrame(f));
+	bool closed = false;
+	for(int i = 0; i < 20 && !closed; ++i) {
+		manager().runMaintenance(GET_TICK() + (WebServerManager::socketAuthTimeoutSeconds + 5) * 1000ull, GET_TIME());
+		closed = c.readFrame(f, 250);
+	}
+	ASSERT_TRUE(closed);
 	EXPECT_EQ(ws::OP_CLOSE, f.op);
 	EXPECT_EQ(1008, (static_cast<uint8_t>(f.payload[0]) << 8) | static_cast<uint8_t>(f.payload[1]));
 }
@@ -2331,6 +2336,42 @@ TEST_F(webhubs, share_roots_profiles_and_lookups) {
 	EXPECT_EQ(204, s.call("DELETE", "share/refresh")["code"]);
 	EXPECT_EQ(400, s.call("DELETE", "share/refresh/tasks/" + std::to_string(completed["data"]["task"]["id"].get<int>()))["code"]);
 
+	// A favorite hub that shares only some folders makes a profile of its own (read only).
+	{
+		const string rootReal = s.call("GET", "share_roots/" + id)["data"]["path"];
+		FavoriteHubEntry favorite;
+		favorite.setServer("dchub://profile.example.invalid:411");
+		favorite.setName("Profile hub");
+		favorite.setShareDirectories({ rootReal });
+		FavoriteManager::getInstance()->addFavorite(favorite);
+
+		auto all = s.call("GET", "share_profiles");
+		ASSERT_EQ(200, all["code"]) << all.dump();
+		ASSERT_EQ(2u, all["data"].size());
+		EXPECT_EQ(0, all["data"][0]["id"]);
+		const int customId = all["data"][1]["id"];
+		EXPECT_GT(customId, 0);
+		EXPECT_FALSE(all["data"][1]["default"].get<bool>());
+		EXPECT_EQ("Stuff", all["data"][1]["name"]);
+		EXPECT_EQ(19, all["data"][1]["size"]);
+		EXPECT_EQ(2, all["data"][1]["files"]);
+		EXPECT_EQ(200, s.call("GET", "share_profiles/" + std::to_string(customId))["code"]);
+		EXPECT_EQ(501, s.call("DELETE", "share_profiles/" + std::to_string(customId))["code"]);
+		EXPECT_EQ(501, s.call("POST", "share_profiles/" + std::to_string(customId) + "/default")["code"]);
+
+		// The folder is in both profiles; the same id every time
+		auto root = s.call("GET", "share_roots/" + id);
+		ASSERT_EQ(2u, root["data"]["profiles"].size());
+		EXPECT_EQ(customId, root["data"]["profiles"][1]["id"]);
+		EXPECT_EQ(200, s.call("PATCH", "share_roots/" + id, { { "profiles", json::array({ 0, customId }) } })["code"]);
+		EXPECT_EQ(422, s.call("PATCH", "share_roots/" + id, { { "profiles", json::array({ customId + 1 }) } })["code"]);
+		EXPECT_EQ(all["data"][1], s.call("GET", "share_profiles")["data"][1]);
+
+		FavoriteManager::getInstance()->removeFavorite(FavoriteManager::getInstance()->getFavoriteHubEntry("dchub://profile.example.invalid:411"));
+		EXPECT_EQ(1u, s.call("GET", "share_profiles")["data"].size());
+		EXPECT_EQ(404, s.call("GET", "share_profiles/" + std::to_string(customId))["code"]);
+	}
+
 	// Rename, then remove
 	auto renamed = s.call("PATCH", "share_roots/" + id, { { "virtual_name", "Renamed" } });
 	ASSERT_EQ(200, renamed["code"]) << renamed.dump();
@@ -3458,6 +3499,50 @@ TEST_F(webhubs, files_a_client_uploads_are_shared_for_a_hub_or_a_user) {
 	ASSERT_FALSE(removed.is_null());
 	EXPECT_EQ(itemId, removed["data"]["id"]);
 	EXPECT_TRUE(s.call("GET", "share/temp_shares")["data"].empty());
+
+	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, searches_of_other_users_are_events_for_a_client_that_listens) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->fire(ClientListener::Connected(), client);
+	ASSERT_TRUE(waitUntil([&] { return s.call("GET", "hubs")["data"].size() == 1; }));
+
+	// What the hub tells the client when a user searches (the hub window's state does not matter here)
+	auto search = [&](const string& terms, int sizeMode, int64_t size) {
+		client->fire(ClientListener::NmdcSearch(), client, string("192.0.2.5:412"), sizeMode, size, static_cast<int>(SearchManager::TYPE_ANY), terms);
+	};
+
+	// Nothing is sent to a client that doesn't listen
+	search("nobody$cares", SearchManager::SIZE_DONTCARE, 0);
+	EXPECT_TRUE(s.event("search_incoming_search", 300).is_null());
+
+	ASSERT_EQ(204, s.call("POST", "search/listeners/search_incoming_search")["code"]);
+	search("linux$iso", SearchManager::SIZE_DONTCARE, 0);
+	auto e = s.event("search_incoming_search");
+	ASSERT_FALSE(e.is_null());
+	EXPECT_EQ("linux iso", e["data"]["query"]["pattern"]);
+	EXPECT_EQ("any", e["data"]["query"]["file_type"]);
+	EXPECT_TRUE(e["data"]["query"]["min_size"].is_null());
+	EXPECT_TRUE(e["data"]["results"].is_array());
+	EXPECT_EQ("dchub://127.0.0.1:1", e["data"]["hub"]["hub_url"]);
+
+	// A size limit
+	search("big", SearchManager::SIZE_ATMOST, 5000);
+	e = s.event("search_incoming_search");
+	ASSERT_FALSE(e.is_null());
+	EXPECT_EQ("big", e["data"]["query"]["pattern"]);
+	EXPECT_EQ(5000, e["data"]["query"]["max_size"]);
+	EXPECT_TRUE(e["data"]["query"]["min_size"].is_null());
+
+	ASSERT_EQ(204, s.call("DELETE", "search/listeners/search_incoming_search")["code"]);
+	search("again", SearchManager::SIZE_DONTCARE, 0);
+	EXPECT_TRUE(s.event("search_incoming_search", 300).is_null());
 
 	ClientManager::getInstance()->putClient(client);
 }
