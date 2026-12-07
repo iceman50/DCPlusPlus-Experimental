@@ -24,6 +24,7 @@
 #include <dcpp/web/api/ApiModule.h>
 
 #include <atomic>
+#include <map>
 
 namespace dcpp {
 namespace web {
@@ -57,6 +58,7 @@ private:
 	int handleGetExcludes(ApiRequest& request);
 
 	int handleGetTempShares(ApiRequest& request);
+	int handleAddTempShare(ApiRequest& request);
 	int handleRemoveTempShare(ApiRequest& request);
 
 	int handleUnsupported(ApiRequest& request);
@@ -69,10 +71,16 @@ private:
 
 	void on(ShareManagerListener::RefreshStarted, bool full) noexcept override;
 	void on(ShareManagerListener::RefreshCompleted) noexcept override;
+	void on(ShareManagerListener::TempSharesChanged) noexcept override;
+
+	/** Send what changed in the temporary shares since last time. Runs on the strand. */
+	void sendTempShareChanges();
 
 	AsyncStrand strand;
 	std::atomic<uint32_t> lastTask { 0 };
 	std::atomic<bool> lastFull { false };
+	/** The temporary shares the client was told about, by id. Used on the strand only (and before it starts). */
+	std::map<uint32_t, json> knownTempShares;
 };
 
 }

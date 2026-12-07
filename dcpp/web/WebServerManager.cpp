@@ -49,6 +49,10 @@ bool isViewPath(const std::string& path) {
 	return path.compare(0, 6, "/view/") == 0;
 }
 
+bool isTempPath(const std::string& path) {
+	return path == "/temp";
+}
+
 // The value of a query parameter (percent-decoded), or an empty string.
 std::string queryParam(const std::string& query, const std::string& name) {
 	size_t pos = 0;
@@ -323,6 +327,7 @@ bool WebServerManager::start() {
 	queue.start();
 	search.start();
 	viewFiles.start();
+	tempFiles.start();
 	filelists.start();
 	hooks.start();
 	privateChats.start();
@@ -370,6 +375,7 @@ void WebServerManager::stop() {
 	privateChats.stop();
 	hooks.stop();
 	filelists.stop();
+	tempFiles.stop();
 	viewFiles.stop();
 	search.stop();
 	queue.stop();
@@ -494,12 +500,21 @@ bool WebServerManager::sameOrigin(const HttpRequest& request) {
 // ---- HTTP ----------------------------------------------------------------------------------------
 
 size_t WebServerManager::maxBodySize(const HttpRequest& request) {
-	return isApiPath(request.path) ? maxApiBodySize : 1024;
+	if(isApiPath(request.path)) {
+		return maxApiBodySize;
+	}
+
+	// A file is only taken from a client that says who it is (the session is checked when it has arrived).
+	if(isTempPath(request.path) && request.method == "POST" && (!request.header("X-Authorization").empty() || !request.header("Authorization").empty())) {
+		return TempFileService::maxFileSize;
+	}
+	return 1024;
 }
 
 HttpResponse WebServerManager::handleHttp(const HttpRequest& request, const ConnectionInfo& info) {
 	const bool api = isApiPath(request.path);
-	auto response = api ? handleApiHttp(request, info) : isViewPath(request.path) ? handleViewHttp(request, info) : fileServer.handle(request);
+	auto response = api ? handleApiHttp(request, info) : isViewPath(request.path) ? handleViewHttp(request, info) :
+		isTempPath(request.path) ? handleTempHttp(request, info) : fileServer.handle(request);
 	addSecurityHeaders(response, api);
 	return response;
 }
@@ -562,6 +577,66 @@ HttpResponse WebServerManager::handleViewHttp(const HttpRequest& request, const 
 	auto response = fileServer.serveLocalFile(request, path, Util::getFileName(path));
 	response.addHeader("Content-Disposition", "inline");
 	return response;
+}
+
+HttpResponse WebServerManager::handleTempHttp(const HttpRequest& request, const ConnectionInfo& info) {
+	const auto text = [](int code, const std::string& message) {
+		HttpResponse r;
+		r.status = code;
+		r.addHeader("Content-Type", "text/plain; charset=utf-8");
+		r.addHeader("Cache-Control", "no-store");
+		r.body = message;
+		return r;
+	};
+
+	if(request.method != "POST") {
+		auto r = text(405, "Method not allowed");
+		r.addHeader("Allow", "POST");
+		return r;
+	}
+
+	if(!sameOrigin(request)) {
+		return text(status::forbidden, "Requests from other origins are not allowed");
+	}
+
+	SessionPtr session;
+	{
+		const auto& xAuthorization = request.header("X-Authorization");
+		const auto& authorization = xAuthorization.empty() ? request.header("Authorization") : xAuthorization;
+		try {
+			if(!authorization.empty()) {
+				session = userManager.parseHttpSession(authorization, info.ip);
+			}
+		} catch(const std::exception&) {
+			session.reset();
+		}
+	}
+
+	if(!session || !session->getUser()->hasPermission(Access::FILESYSTEM_EDIT)) {
+		return text(status::unauthorized, "Not authorized");
+	}
+
+	if(session->getSessionType() != Session::TYPE_BASIC_AUTH && (session->getSessionType() == Session::TYPE_SECURE) != info.secure) {
+		return text(status::not_acceptable, "Protocol mismatch");
+	}
+	session->updateActivity();
+
+	if(request.body.empty()) {
+		return text(status::bad_request, "The file is empty");
+	}
+
+	std::string id;
+	try {
+		id = tempFiles.add(request.header("X-File-Name"), request.body);
+	} catch(const Exception& e) {
+		return text(status::internal_server_error, e.getError());
+	}
+
+	HttpResponse r;
+	r.status = 201;
+	r.addHeader("Location", id);
+	r.addHeader("Cache-Control", "no-store");
+	return r;
 }
 
 HttpResponse WebServerManager::handleApiHttp(const HttpRequest& request, const ConnectionInfo& info) {

@@ -34,6 +34,7 @@
 #include <dcpp/web/api/HookService.h>
 #include <dcpp/web/modules/FilelistService.h>
 #include <dcpp/web/modules/MenuService.h>
+#include <dcpp/web/modules/TempFileService.h>
 #include <dcpp/web/modules/ViewFileService.h>
 #include <dcpp/web/modules/TransferService.h>
 #include <dcpp/web/server/TaskPool.h>
@@ -109,6 +110,7 @@ public:
 	QueueService& getQueue() noexcept { return queue; }
 	SearchService& getSearch() noexcept { return search; }
 	ViewFileService& getViewFiles() noexcept { return viewFiles; }
+	TempFileService& getTempFiles() noexcept { return tempFiles; }
 	FilelistService& getFilelists() noexcept { return filelists; }
 	HookService& getHooks() noexcept { return hooks; }
 	MenuService& getMenus() noexcept { return menus; }
@@ -207,6 +209,8 @@ private:
 	HttpResponse handleApiHttp(const HttpRequest& request, const ConnectionInfo& info);
 	/** The content of a viewed file (or a shared one) by its hash, at /view/<tth>. */
 	HttpResponse handleViewHttp(const HttpRequest& request, const ConnectionInfo& info);
+	/** An upload for "share/temp_shares": POST /temp with the file as the body and its name in X-File-Name. */
+	HttpResponse handleTempHttp(const HttpRequest& request, const ConnectionInfo& info);
 	void handleSocketRequest(const std::shared_ptr<WebSocketConnection>& socket, const std::string& text);
 	static void sendSocketResponse(const std::shared_ptr<WebSocketConnection>& socket, int callbackId, int code, const json& data, const json& error);
 	int routeAuthRequest(RouterRequest& request);
@@ -229,6 +233,7 @@ private:
 	QueueService queue;
 	SearchService search;
 	ViewFileService viewFiles;
+	TempFileService tempFiles;
 	FilelistService filelists;
 	HookService hooks;
 	MenuService menus;

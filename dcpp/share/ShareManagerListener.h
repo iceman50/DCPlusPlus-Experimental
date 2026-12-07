@@ -37,12 +37,15 @@ public:
 	/** A scan of the share began; the flag says whether it is a full refresh. */
 	typedef X<3> RefreshStarted;
 	typedef X<4> RefreshCompleted;
+	/** The temporary shares (the files shared for a chat) were added to, removed from or expired. */
+	typedef X<5> TempSharesChanged;
 
 	virtual void on(RootAdded, const string& /* realPath */) noexcept { }
 	virtual void on(RootRemoved, const string& /* realPath */) noexcept { }
 	virtual void on(RootScanned, const string& /* realPath */) noexcept { }
 	virtual void on(RefreshStarted, bool /* fullRefresh */) noexcept { }
 	virtual void on(RefreshCompleted) noexcept { }
+	virtual void on(TempSharesChanged) noexcept { }
 };
 
 }

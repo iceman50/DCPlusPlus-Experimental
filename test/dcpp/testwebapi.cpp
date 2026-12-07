@@ -3383,6 +3383,85 @@ TEST_F(webhubs, incoming_messages_and_results_wait_for_the_clients_that_take_par
 	ClientManager::getInstance()->putClient(client);
 }
 
+TEST_F(webhubs, files_a_client_uploads_are_shared_for_a_hub_or_a_user) {
+	addUser("viewer", "viewer-password", { "share_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "share_temp_item_added", "share_temp_item_removed" }) {
+		ASSERT_EQ(204, s.call("POST", string("share/listeners/") + name)["code"]);
+	}
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)$$1234567$");
+	client->fire(ClientListener::Connected(), client);
+	auto alice = ClientManager::getInstance()->findLegacyUser("alice");
+	ASSERT_TRUE(alice.user);
+	const string cid = alice.user->getCID().toBase32();
+
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto admin = token("admin", "secret-password");
+	const string content = "hello temp share";
+
+	// Only a client that is logged in, and may use the file system, can upload.
+	EXPECT_EQ(401, http(h, "POST", "/temp", content).status);
+	EXPECT_EQ(401, http(h, "POST", "/temp", content, bearer(token("viewer", "viewer-password"))).status);
+	EXPECT_EQ(405, http(h, "GET", "/temp", "", bearer(admin)).status);
+	EXPECT_EQ(400, http(h, "POST", "/temp", "", bearer(admin)).status);
+
+	// The name is the name of a file, whatever the client sent
+	auto up = http(h, "POST", "/temp", content, bearer(admin) + "X-File-Name: ../sub/notes.txt\r\n");
+	ASSERT_EQ(201, up.status) << up.head;
+	const auto at = up.head.find("Location: ");
+	ASSERT_NE(string::npos, at);
+	const string fileId = up.head.substr(at + 10, up.head.find("\r\n", at) - at - 10);
+	EXPECT_FALSE(fileId.empty());
+
+	// What a share needs is checked first
+	const json hub = { { "hub_url", "dchub://127.0.0.1:1" } };
+	EXPECT_EQ(422, s.call("POST", "share/temp_shares", { { "file_id", fileId }, { "name", "notes.txt" } })["code"]) << "no hub";
+	EXPECT_EQ(422, s.call("POST", "share/temp_shares", { { "file_id", "nonsense" }, { "name", "notes.txt" }, { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "share/temp_shares", { { "name", "notes.txt" }, { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "share/temp_shares", { { "file_id", fileId }, { "name", "notes.txt" }, { "hub_url", "dchub://127.0.0.1:1" }, { "cid", "bad" } })["code"]);
+
+	// Shared with a user of the hub
+	auto shared = s.call("POST", "share/temp_shares", { { "file_id", fileId }, { "name", "notes.txt" }, { "cid", cid }, { "hub_url", "dchub://127.0.0.1:1" } });
+	ASSERT_EQ(200, shared["code"]) << shared.dump();
+	const string magnet = shared["data"]["magnet"];
+	EXPECT_NE(string::npos, magnet.find("urn:tree:tiger:")) << magnet;
+	EXPECT_NE(string::npos, magnet.find("notes.txt")) << magnet;
+	ASSERT_TRUE(shared["data"]["item"].is_object());
+	EXPECT_EQ("notes.txt", shared["data"]["item"]["name"]);
+	EXPECT_EQ(static_cast<int>(content.size()), shared["data"]["item"]["size"]);
+	const uint32_t itemId = shared["data"]["item"]["id"];
+
+	auto added = s.event("share_temp_item_added");
+	ASSERT_FALSE(added.is_null());
+	EXPECT_EQ(itemId, added["data"]["id"]);
+	auto listed = s.call("GET", "share/temp_shares");
+	ASSERT_EQ(1u, listed["data"].size());
+	EXPECT_EQ(itemId, listed["data"][0]["id"]);
+
+	// The same file again is the same share; the user object works as well
+	auto again = s.call("POST", "share/temp_shares", { { "file_id", fileId }, { "name", "notes.txt" }, { "user", { { "cid", cid }, { "hub_url", "dchub://127.0.0.1:1" } } } });
+	ASSERT_EQ(200, again["code"]) << again.dump();
+	EXPECT_EQ(itemId, again["data"]["item"]["id"]);
+	EXPECT_EQ(1u, s.call("GET", "share/temp_shares")["data"].size());
+
+	// For the user's only hub it needs no address
+	EXPECT_EQ(200, s.call("POST", "share/temp_shares", { { "file_id", fileId }, { "name", "other.txt" }, { "cid", cid } })["code"]);
+
+	EXPECT_EQ(204, s.call("DELETE", "share/temp_shares/" + std::to_string(itemId))["code"]);
+	auto removed = s.event("share_temp_item_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(itemId, removed["data"]["id"]);
+	EXPECT_TRUE(s.call("GET", "share/temp_shares")["data"].empty());
+
+	ClientManager::getInstance()->putClient(client);
+}
+
 TEST_F(webhubs, hooks_let_a_subscriber_stop_or_change_what_a_client_does) {
 	startServer();
 	WsClient s, c;

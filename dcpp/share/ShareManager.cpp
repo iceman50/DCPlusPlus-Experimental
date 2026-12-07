@@ -552,6 +552,10 @@ bool ShareManager::addValidatedTempShare(const string& realPath, int64_t size, u
 		}
 		tempShares.push_back({ realPath, hubUrl, tth, size, timestamp, exactOnly, GET_TICK(), scope, hubKey });
 	}
+	l.unlock();
+	if(!exactOnly) {
+		fire(ShareManagerListener::TempSharesChanged());
+	}
 	return true;
 }
 
@@ -579,13 +583,20 @@ bool ShareManager::removeTempShare(const string& realPath, const TTHValue& tth,
 	const string& hubUrl, const CID& recipient) noexcept
 {
 	const auto hubKey = Util::hubUrlKey(hubUrl);
-	WLock l(cs);
-	const auto oldSize = tempShares.size();
-	tempShares.erase(std::remove_if(tempShares.begin(), tempShares.end(), [&](const TempShareInfo& item) {
-		return !item.exactOnly && item.tth == tth && Util::stricmp(item.realPath, realPath) == 0 &&
-			item.hubKey == hubKey && item.recipient == recipient;
-	}), tempShares.end());
-	return tempShares.size() != oldSize;
+	bool removed;
+	{
+		WLock l(cs);
+		const auto oldSize = tempShares.size();
+		tempShares.erase(std::remove_if(tempShares.begin(), tempShares.end(), [&](const TempShareInfo& item) {
+			return !item.exactOnly && item.tth == tth && Util::stricmp(item.realPath, realPath) == 0 &&
+				item.hubKey == hubKey && item.recipient == recipient;
+		}), tempShares.end());
+		removed = tempShares.size() != oldSize;
+	}
+	if(removed) {
+		fire(ShareManagerListener::TempSharesChanged());
+	}
+	return removed;
 }
 
 bool ShareManager::removeTTHOnlyShare(const string& realPath, const TTHValue& tth,
@@ -625,6 +636,9 @@ size_t ShareManager::clearTempShares() noexcept {
 	for(auto& request: cancelled) {
 		deliverChatAttachmentCallback(std::move(request), nullopt,
 			_("Attachment preparation was canceled when temporary shares were cleared"));
+	}
+	if(count) {
+		fire(ShareManagerListener::TempSharesChanged());
 	}
 	return count;
 }
@@ -4270,10 +4284,16 @@ void ShareManager::on(HashManagerListener::TTHFailed, const string& realPath, in
 }
 
 void ShareManager::on(TimerManagerListener::Minute, uint64_t tick) noexcept {
+	bool tempChanged;
 	{
 		WLock l(cs);
+		const auto before = std::count_if(tempShares.begin(), tempShares.end(), [](const TempShareInfo& item) { return !item.exactOnly; });
 		tempShares.erase(std::remove_if(tempShares.begin(), tempShares.end(),
 			[tick](const TempShareInfo& item) { return tempShareExpired(item, tick); }), tempShares.end());
+		tempChanged = std::count_if(tempShares.begin(), tempShares.end(), [](const TempShareInfo& item) { return !item.exactOnly; }) != before;
+	}
+	if(tempChanged) {
+		fire(ShareManagerListener::TempSharesChanged());
 	}
 	// Timed from the end of the last full refresh, and never sooner than that refresh took, so a
 	// share that takes longer to scan than the interval isn't rescanned back to back. A refresh in

@@ -20,9 +20,13 @@
 
 #include <dcpp/core/io/File.h>
 #include <dcpp/hash/value/MerkleTree.h>
+#include <dcpp/hub/ClientManager.h>
+#include <dcpp/message/RichText.h>
+#include <dcpp/user/CID.h>
 #include <dcpp/search/SearchResult.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/util/text/Text.h>
+#include <dcpp/web/WebServerManager.h>
 #include <dcpp/web/api/CoreCall.h>
 #include <dcpp/web/api/Serializer.h>
 #include <dcpp/web/modules/FavoriteDirectoryApi.h>
@@ -70,7 +74,7 @@ ShareApi::ShareApi(Session* s) : SubscribableApiModule(s, Access::SHARE_VIEW), s
 		"share_refresh_started",
 		"share_refresh_completed",
 
-		// There are no exclusions to change and temporary items come from chats, so these stay quiet.
+		// There are no exclusions to change, so these stay quiet.
 		"share_exclude_added",
 		"share_exclude_removed",
 
@@ -105,10 +109,14 @@ ShareApi::ShareApi(Session* s) : SubscribableApiModule(s, Access::SHARE_VIEW), s
 	handler(Access::SHARE_EDIT, METHOD_POST, { Param::exact("excludes"), Param::exact("remove") }, &ShareApi::handleUnsupported);
 
 	handler(Access::SHARE_VIEW, METHOD_GET, { Param::exact("temp_shares") }, &ShareApi::handleGetTempShares);
-	handler(Access::SHARE_EDIT, METHOD_POST, { Param::exact("temp_shares") }, &ShareApi::handleUnsupported);
+	handler(Access::SHARE_EDIT, METHOD_POST, { Param::exact("temp_shares") }, &ShareApi::handleAddTempShare);
 	handler(Access::SHARE_EDIT, METHOD_DELETE, { Param::exact("temp_shares"), Param::number("id_param") }, &ShareApi::handleRemoveTempShare);
 
 	if(auto sm = ShareManager::getInstance()) {
+		for(const auto& t: sm->getTempShares()) {
+			auto item = serializeTempShare(t);
+			knownTempShares[item["id"].get<uint32_t>()] = item;
+		}
 		sm->addListener(this);
 	}
 }
@@ -555,6 +563,84 @@ int ShareApi::handleGetTempShares(ApiRequest& request) {
 	return status::ok;
 }
 
+int ShareApi::handleAddTempShare(ApiRequest& request) {
+	const auto& body = request.getRequestBody();
+	const auto fileId = JsonUtil::getField<std::string>("file_id", body, false);
+	auto name = Util::validateFileName(JsonUtil::getField<std::string>("name", body, false));
+	if(name.empty()) {
+		JsonUtil::throwError("name", JsonException::ERROR_INVALID, "The name can't be empty");
+	}
+
+	// The user the file is for, and the hub it is shared on: in the body or in a user object (both are known to clients).
+	std::string cid, hubUrl;
+	if(body.contains("user") && body["user"].is_object()) {
+		cid = JsonUtil::getOptionalFieldDefault<std::string>("cid", body["user"], std::string());
+		hubUrl = JsonUtil::getOptionalFieldDefault<std::string>("hub_url", body["user"], std::string());
+	}
+	if(body.contains("cid") && body["cid"].is_string()) {
+		cid = body["cid"].get<std::string>();
+	}
+	if(body.contains("hub_url") && body["hub_url"].is_string()) {
+		hubUrl = body["hub_url"].get<std::string>();
+	}
+
+	CID recipient;
+	if(!cid.empty()) {
+		if(!ApiModule::Param::base32("cid").matches(cid)) {
+			JsonUtil::throwError("cid", JsonException::ERROR_INVALID, "Invalid CID");
+		}
+		recipient = CID(cid);
+		if(hubUrl.empty()) {
+			// The user's hub, when the user is on one only.
+			const auto hubs = ClientManager::getInstance()->getHubUrls(recipient);
+			if(hubs.size() == 1) {
+				hubUrl = hubs.front();
+			}
+		}
+	}
+	if(hubUrl.empty()) {
+		JsonUtil::throwError("hub_url", JsonException::ERROR_INVALID, "A temporary share is for the users of one hub");
+	}
+
+	const auto path = request.getSession()->getServer()->getTempFiles().getPath(fileId);
+	if(path.empty() || File::getSize(path) < 0) {
+		JsonUtil::throwError("file_id", JsonException::ERROR_INVALID, "Source file was not found");
+	}
+
+	auto sm = ShareManager::getInstance();
+	if(!sm) {
+		throw RequestException(status::service_unavailable, "The share isn't available");
+	}
+
+	// Hashing takes as long as the file is big: the answer comes when it is done.
+	auto complete = request.defer();
+	sm->prepareChatAttachment(path, hubUrl, recipient, [complete, name, hubUrl, recipient](ShareManager::ChatAttachmentResult result) {
+		if(!result.attachment) {
+			complete(status::internal_server_error, json(), ApiRequest::toResponseErrorStr(
+				result.error.empty() ? "The file could not be shared" : "Failed to share the file: " + result.error));
+			return;
+		}
+
+		const auto& attachment = *result.attachment;
+		json item;
+		if(auto sm = ShareManager::getInstance()) {
+			const auto key = Util::hubUrlKey(hubUrl);
+			for(const auto& t: sm->getTempShares()) {
+				if(t.tth == attachment.tth && Util::stricmp(t.realPath, attachment.realPath) == 0 && t.hubKey == key && t.recipient == recipient) {
+					item = serializeTempShare(t);
+					break;
+				}
+			}
+		}
+
+		complete(status::ok, {
+			{ "magnet", RichText::makeAttachmentMagnet(name, attachment.tth.toBase32(), attachment.size) },
+			{ "item", item }
+		}, json());
+	});
+	return status::deferred;
+}
+
 int ShareApi::handleRemoveTempShare(ApiRequest& request) {
 	const auto id = request.getTokenParam();
 	auto sm = ShareManager::getInstance();
@@ -583,6 +669,35 @@ void ShareApi::on(ShareManagerListener::RefreshStarted, bool full) noexcept {
 	strand.post([this, id, full] {
 		maybeSend("share_refresh_started", [&] { return json({ { "task", serializeTask(id, full, true) } }); });
 	});
+}
+
+void ShareApi::on(ShareManagerListener::TempSharesChanged) noexcept {
+	strand.post([this] { sendTempShareChanges(); });
+}
+
+void ShareApi::sendTempShareChanges() {
+	auto sm = ShareManager::getInstance();
+	if(!sm) {
+		return;
+	}
+
+	std::map<uint32_t, json> current;
+	for(const auto& t: sm->getTempShares()) {
+		auto item = serializeTempShare(t);
+		current[item["id"].get<uint32_t>()] = item;
+	}
+
+	for(const auto& old: knownTempShares) {
+		if(!current.count(old.first)) {
+			maybeSend("share_temp_item_removed", [&] { return old.second; });
+		}
+	}
+	for(const auto& now: current) {
+		if(!knownTempShares.count(now.first)) {
+			maybeSend("share_temp_item_added", [&] { return now.second; });
+		}
+	}
+	knownTempShares.swap(current);
 }
 
 void ShareApi::on(ShareManagerListener::RefreshCompleted) noexcept {
