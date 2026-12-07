@@ -82,7 +82,7 @@ private:
 
 	TransferItem::Ptr getTransfer(ApiRequest& request) const;
 	TransferService& getService() const noexcept;
-	static json serializeStats();
+	json serializeStats() const;
 	void onTimer();
 
 	void on(TransferServiceListener::Added, const TransferItem::Ptr& item) noexcept override;

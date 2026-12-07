@@ -2192,3 +2192,179 @@ TEST_F(webhubs, share_roots_profiles_and_lookups) {
 	EXPECT_EQ(403, http(h, "POST", "/api/v1/share_roots", json({ { "path", rootPath } }).dump(), bearer(viewer)).status);
 	EXPECT_EQ(403, http(h, "POST", "/api/v1/share/refresh", "{}", bearer(viewer)).status);
 }
+
+namespace {
+// A valid hash for tests: 39 base32 characters.
+string testTTH(char first) { return string(1, first) + string(38, 'A'); }
+}
+
+TEST_F(webhubs, queue_bundles_files_priorities_and_events) {
+	addUser("viewer", "viewer-password", { "queue_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "queue_bundle_added", "queue_bundle_removed", "queue_bundle_updated", "queue_file_added", "queue_file_removed", "queue_file_updated" }) {
+		ASSERT_EQ(204, s.call("POST", string("queue/listeners/") + name)["code"]);
+	}
+
+	const auto dir = base / "downloads";
+	std::filesystem::create_directories(dir);
+	const string dirPath = dir.u8string();
+
+	EXPECT_TRUE(s.call("GET", "queue/bundles/0/100")["data"].empty());
+	EXPECT_TRUE(s.call("GET", "queue/files/" + testTTH('B'))["data"].empty());
+
+	// A single file is a file bundle.
+	EXPECT_EQ(422, s.call("POST", "queue/bundles/file", { { "target_directory", dirPath }, { "target_name", "one.bin" }, { "size", 1000 } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "queue/bundles/file", { { "target_directory", "relative" }, { "target_name", "one.bin" }, { "size", 1000 }, { "tth", testTTH('B') } })["code"]);
+	auto added = s.call("POST", "queue/bundles/file", { { "target_directory", dirPath }, { "target_name", "one.bin" }, { "size", 1000 }, { "tth", testTTH('B') }, { "priority", 5 } });
+	ASSERT_EQ(200, added["code"]) << added.dump();
+	const int fileBundle = added["data"]["id"];
+	EXPECT_FALSE(added["data"]["merged"].get<bool>());
+
+	auto bundleEvent = s.event("queue_bundle_added");
+	ASSERT_FALSE(bundleEvent.is_null());
+	EXPECT_EQ(fileBundle, bundleEvent["data"]["id"]);
+	EXPECT_EQ("one.bin", bundleEvent["data"]["name"]);
+	auto fileEvent = s.event("queue_file_added");
+	ASSERT_FALSE(fileEvent.is_null());
+	const int fileId = fileEvent["data"]["id"];
+	EXPECT_EQ(fileBundle, fileEvent["data"]["bundle"]);
+
+	auto bundle = s.call("GET", "queue/bundles/" + std::to_string(fileBundle));
+	ASSERT_EQ(200, bundle["code"]);
+	EXPECT_EQ("file", bundle["data"]["type"]["id"]);
+	EXPECT_EQ(1000, bundle["data"]["size"]);
+	EXPECT_EQ(5, bundle["data"]["priority"]["id"]);
+	EXPECT_EQ("High", bundle["data"]["priority"]["str"]);
+	EXPECT_EQ("queued", bundle["data"]["status"]["id"]);
+	EXPECT_EQ(0, bundle["data"]["sources"]["total"]);
+	EXPECT_EQ(404, s.call("GET", "queue/bundles/99999")["code"]);
+
+	// Files of a directory are one bundle with the folder's name.
+	auto folder = s.call("POST", "queue/bundles/directory", { { "target_directory", dirPath }, { "target_name", "Folder" }, { "files", json::array({
+		{ { "name", "a.bin" }, { "tth", testTTH('C') }, { "size", 100 } },
+		{ { "name", "sub/b.bin" }, { "tth", testTTH('D') }, { "size", 200 } }
+	}) } });
+	ASSERT_EQ(200, folder["code"]) << folder.dump();
+	EXPECT_EQ(2, folder["data"]["files_queued"]);
+	EXPECT_EQ(0, folder["data"]["files_failed"]);
+	const int folderBundle = folder["data"]["bundle"]["id"];
+	EXPECT_NE(fileBundle, folderBundle);
+	EXPECT_EQ(422, s.call("POST", "queue/bundles/directory", { { "target_directory", dirPath }, { "target_name", "Folder" }, { "files", json::array({ { { "name", "../x" }, { "tth", testTTH('E') }, { "size", 1 } } }) } })["code"]);
+
+	auto folderBundleData = s.call("GET", "queue/bundles/" + std::to_string(folderBundle));
+	ASSERT_EQ(200, folderBundleData["code"]);
+	EXPECT_EQ("Folder", folderBundleData["data"]["name"]);
+	EXPECT_EQ("directory", folderBundleData["data"]["type"]["id"]);
+	EXPECT_EQ(300, folderBundleData["data"]["size"]);
+	EXPECT_EQ(2u, s.call("GET", "queue/bundles/0/100")["data"].size());
+
+	auto files = s.call("GET", "queue/bundles/" + std::to_string(folderBundle) + "/files/0/100");
+	ASSERT_EQ(200, files["code"]);
+	ASSERT_EQ(2u, files["data"].size());
+	EXPECT_EQ("a.bin", files["data"][0]["name"]);
+	EXPECT_EQ(string("sub") + PATH_SEPARATOR + "b.bin", files["data"][1]["name"]);
+	EXPECT_EQ(folderBundle, files["data"][0]["bundle"]);
+
+	// Lookups
+	auto byTth = s.call("GET", "queue/files/" + testTTH('C'));
+	ASSERT_EQ(200, byTth["code"]);
+	ASSERT_EQ(1u, byTth["data"].size());
+	EXPECT_EQ(folderBundle, byTth["data"][0]["bundle"]);
+	const string aTarget = byTth["data"][0]["target"];
+	auto dupes = s.call("POST", "queue/find_dupe_paths", { { "tth", testTTH('C') } });
+	ASSERT_EQ(1u, dupes["data"].size());
+	EXPECT_EQ(aTarget, dupes["data"][0]);
+	auto queued = s.call("POST", "queue/check_path_queued", { { "path", aTarget } });
+	ASSERT_EQ(200, queued["code"]);
+	EXPECT_EQ(folderBundle, queued["data"]["bundle"]["id"]);
+	EXPECT_TRUE(s.call("POST", "queue/check_path_queued", { { "path", dirPath + PATH_SEPARATOR + "nothing.bin" } })["data"]["bundle"].is_null());
+
+	auto segments = s.call("GET", "queue/files/" + std::to_string(fileId) + "/segments");
+	ASSERT_EQ(200, segments["code"]);
+	EXPECT_TRUE(segments["data"]["done"].empty());
+	EXPECT_TRUE(segments["data"]["running"].empty());
+	EXPECT_GT(segments["data"]["block_size"].get<int64_t>(), 0);
+	EXPECT_TRUE(s.call("GET", "queue/files/" + std::to_string(fileId) + "/sources")["data"].empty());
+
+	// Priorities are set on the core and come back as events.
+	while(!s.event("queue_bundle_updated", 100).is_null()) { }
+	EXPECT_EQ(204, s.call("POST", "queue/bundles/" + std::to_string(folderBundle) + "/priority", { { "priority", 2 } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/bundles/" + std::to_string(folderBundle))["data"]["priority"]["id"] == 2; }));
+	auto updated = s.event("queue_bundle_updated");
+	ASSERT_FALSE(updated.is_null());
+	EXPECT_EQ(folderBundle, updated["data"]["id"]);
+	EXPECT_EQ("Lowest", updated["data"]["priority"]["str"]);
+	EXPECT_EQ(204, s.call("POST", "queue/files/" + std::to_string(fileId) + "/priority", { { "priority", 3 } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/files/" + std::to_string(fileId))["data"]["priority"]["id"] == 3; }));
+	EXPECT_EQ(204, s.call("POST", "queue/bundles/priority", { { "priority", 4 } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/bundles/" + std::to_string(folderBundle))["data"]["priority"]["id"] == 4; }));
+	EXPECT_EQ(404, s.call("POST", "queue/bundles/99999/priority", { { "priority", 3 } })["code"]);
+
+	// Nothing to search with on a client that has no hubs.
+	EXPECT_EQ(400, s.call("POST", "queue/bundles/" + std::to_string(fileBundle) + "/search")["code"]);
+	EXPECT_EQ(412, s.call("POST", "queue/bundles/" + std::to_string(fileBundle) + "/share")["code"]);
+
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/queue/bundles/0/10", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/queue/bundles/priority", json({ { "priority", 3 } }).dump(), bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/queue/bundles/file", "{}", bearer(viewer)).status);
+
+	// A file that finished stays listed until it is removed or cleared.
+	{
+		const auto target = aTarget;
+		QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+			auto name = target;
+			auto i = queue.find(&name);
+			ASSERT_TRUE(i != queue.end());
+			QueueManager::getInstance()->fire(QueueManagerListener::Finished(), i->second, Util::getFilePath(target), 0);
+			QueueManager::getInstance()->fire(QueueManagerListener::Removed(), i->second);
+		});
+	}
+	auto finished = s.call("GET", "queue/files/" + testTTH('C'));
+	ASSERT_EQ(1u, finished["data"].size());
+	EXPECT_EQ("completed", finished["data"][0]["status"]["id"]);
+	EXPECT_EQ(100, finished["data"][0]["downloaded_bytes"]);
+
+	auto cleared = s.call("POST", "queue/bundles/remove_completed");
+	ASSERT_EQ(200, cleared["code"]);
+	EXPECT_EQ(0, cleared["data"]["count"]);
+
+	// A bundle whose only file finished is complete, and is cleared by remove_completed.
+	const string oneTarget = s.call("GET", "queue/files/" + std::to_string(fileId))["data"]["target"];
+	QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+		auto name = oneTarget;
+		auto i = queue.find(&name);
+		ASSERT_TRUE(i != queue.end());
+		QueueManager::getInstance()->fire(QueueManagerListener::Finished(), i->second, Util::getFilePath(oneTarget), 0);
+		QueueManager::getInstance()->fire(QueueManagerListener::Removed(), i->second);
+	});
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/bundles/" + std::to_string(fileBundle))["data"]["status"]["id"] == "completed"; }));
+	cleared = s.call("POST", "queue/bundles/remove_completed");
+	ASSERT_EQ(200, cleared["code"]);
+	EXPECT_EQ(1, cleared["data"]["count"]);
+	auto removedFile = s.event("queue_file_removed");
+	ASSERT_FALSE(removedFile.is_null());
+	EXPECT_EQ(fileId, removedFile["data"]["id"]);
+	auto removedBundle = s.event("queue_bundle_removed");
+	ASSERT_FALSE(removedBundle.is_null());
+	EXPECT_EQ(fileBundle, removedBundle["data"]["id"]);
+	EXPECT_EQ(404, s.call("GET", "queue/bundles/" + std::to_string(fileBundle))["code"]);
+	EXPECT_EQ(404, s.call("POST", "queue/files/" + std::to_string(fileId) + "/remove")["code"]);
+
+	// Removing a file keeps the bundle while it has others; removing a bundle drops its files.
+	const int aId = byTth["data"][0]["id"];
+	EXPECT_EQ(204, s.call("POST", "queue/files/" + std::to_string(aId) + "/remove", { { "remove_finished", false } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/files/" + testTTH('C'))["data"].empty(); }));
+	EXPECT_EQ(200, s.call("GET", "queue/bundles/" + std::to_string(folderBundle))["code"]);
+	EXPECT_EQ(1u, s.call("GET", "queue/bundles/" + std::to_string(folderBundle) + "/files/0/100")["data"].size());
+
+	EXPECT_EQ(204, s.call("POST", "queue/bundles/" + std::to_string(folderBundle) + "/remove", { { "remove_finished", false } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "queue/bundles/0/100")["data"].empty(); }));
+	EXPECT_TRUE(s.call("GET", "queue/files/" + testTTH('D'))["data"].empty());
+	EXPECT_EQ(0, s.call("GET", "transfers/stats")["data"]["queued_bytes"]);
+}

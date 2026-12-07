@@ -28,6 +28,7 @@
 #include <dcpp/web/modules/HistoryApi.h>
 #include <dcpp/web/modules/HubApi.h>
 #include <dcpp/web/modules/PrivateChatApi.h>
+#include <dcpp/web/modules/QueueApi.h>
 #include <dcpp/web/modules/SessionApi.h>
 #include <dcpp/web/modules/SettingApi.h>
 #include <dcpp/web/modules/ShareApi.h>
@@ -60,6 +61,7 @@ void registerModules(WebServerManager& manager) {
 	add<HistoryApi>(manager, "histories");
 	add<HubApi>(manager, "hubs");
 	add<PrivateChatApi>(manager, "private_chat");
+	add<QueueApi>(manager, "queue");
 	add<SessionApi>(manager, "sessions");
 	add<SettingApi>(manager, "settings");
 	add<ShareApi>(manager, "share");

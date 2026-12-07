@@ -293,6 +293,7 @@ bool WebServerManager::start() {
 	hubService.start();
 	favoriteHubs.start();
 	transfers.start();
+	queue.start();
 	privateChats.start();
 	{
 		std::string where;
@@ -336,6 +337,7 @@ void WebServerManager::stop() {
 	log("Web server stopped", LogMessage::SEV_INFO);
 	eventLog.stop();
 	privateChats.stop();
+	queue.stop();
 	transfers.stop();
 	favoriteHubs.stop();
 	hubService.stop();

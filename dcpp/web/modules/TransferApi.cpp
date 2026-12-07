@@ -313,7 +313,8 @@ int TransferApi::handleGetStats(ApiRequest& request) {
 	return status::ok;
 }
 
-json TransferApi::serializeStats() {
+json TransferApi::serializeStats() const {
+	const auto queued = session->getServer()->getQueue().getTotals();
 	auto um = UploadManager::getInstance();
 	auto dm = DownloadManager::getInstance();
 
@@ -341,10 +342,10 @@ json TransferApi::serializeStats() {
 		{ "limit_down", ThrottleManager::getDownLimit() },
 		{ "limit_up", ThrottleManager::getUpLimit() },
 		{ "upload_bundles", 0 },
-		{ "download_bundles", 0 },
+		{ "download_bundles", queued.runningBundles },
 		{ "uploads", uploads },
 		{ "downloads", downloads },
-		{ "queued_bytes", 0 },
+		{ "queued_bytes", queued.queuedBytes },
 		{ "session_downloaded", static_cast<int64_t>(Socket::getTotalDown()) },
 		{ "session_uploaded", static_cast<int64_t>(Socket::getTotalUp()) }
 	};
