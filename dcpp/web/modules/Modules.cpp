@@ -30,6 +30,9 @@
 #include <dcpp/web/modules/PrivateChatApi.h>
 #include <dcpp/web/modules/SessionApi.h>
 #include <dcpp/web/modules/SettingApi.h>
+#include <dcpp/web/modules/ShareApi.h>
+#include <dcpp/web/modules/ShareProfileApi.h>
+#include <dcpp/web/modules/ShareRootApi.h>
 #include <dcpp/web/modules/SystemApi.h>
 #include <dcpp/web/modules/TransferApi.h>
 #include <dcpp/web/modules/UserApi.h>
@@ -59,6 +62,9 @@ void registerModules(WebServerManager& manager) {
 	add<PrivateChatApi>(manager, "private_chat");
 	add<SessionApi>(manager, "sessions");
 	add<SettingApi>(manager, "settings");
+	add<ShareApi>(manager, "share");
+	add<ShareProfileApi>(manager, "share_profiles");
+	add<ShareRootApi>(manager, "share_roots");
 	add<SystemApi>(manager, "system");
 	add<TransferApi>(manager, "transfers");
 	add<UserApi>(manager, "users");

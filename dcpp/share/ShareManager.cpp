@@ -1248,6 +1248,7 @@ void ShareManager::addDirectory(const string& realPath, const string& virtualNam
 		setDirty();
 	}
 
+	fire(ShareManagerListener::RootAdded(), realPath);
 	startPendingScan();
 }
 
@@ -1321,6 +1322,8 @@ bool ShareManager::scanPendingDirectories() {
 		merge(dp, realPath);
 		afterTreeChange();
 		scanned = true;
+		l.unlock();
+		fire(ShareManagerListener::RootScanned(), realPath);
 	}
 	return scanned;
 }
@@ -1465,6 +1468,8 @@ void ShareManager::removeDirectory(const string& realPath) {
 		rebuildIndices();
 		setDirty();
 	}
+
+	fire(ShareManagerListener::RootRemoved(), realPath);
 
 	// Not under cs: starting the scan waits for the previous scan thread, which takes cs as it
 	// finishes.
@@ -2460,6 +2465,226 @@ StringPairList ShareManager::getDirectories() const noexcept {
 	return ret;
 }
 
+namespace {
+bool endsWithSeparator(const string& path) noexcept {
+	return !path.empty() && (path.back() == PATH_SEPARATOR || path.back() == '/');
+}
+}
+
+optional<ShareManager::ShareItemInfo> ShareManager::getItemByRealPath(const string& realPath, bool wantDirectory) noexcept {
+	if(realPath.empty()) {
+		return nullopt;
+	}
+
+	RLock l(cs);
+	ShareItemInfo info;
+	if(wantDirectory) {
+		// Given a path that ends in a separator, getDirectory finds the folder itself.
+		auto path = endsWithSeparator(realPath) ? realPath : realPath + PATH_SEPARATOR;
+		auto d = getDirectory(path);
+		if(!d) {
+			return nullopt;
+		}
+
+		auto root = shares.find(path);
+		info.directory = true;
+		info.name = root != shares.end() ? root->second : d->getRealName();
+		info.realPath = path;
+		info.virtualPath = d->getADCPath();
+		info.size = d->getSize();
+		info.lastWrite = d->getLastWrite();
+		info.files = static_cast<int64_t>(d->files.size());
+		info.directories = static_cast<int64_t>(d->directories.size());
+		return info;
+	}
+
+	auto d = getDirectory(realPath);
+	if(!d) {
+		return nullopt;
+	}
+	auto f = getFile(realPath, d);
+	if(!f) {
+		return nullopt;
+	}
+
+	const auto& file = f->get();
+	info.name = file.getName();
+	info.realPath = file.getRealPath();
+	info.virtualPath = file.getADCPath();
+	info.size = file.getSize();
+	info.tth = file.tth;
+	info.lastWrite = file.getLastWrite();
+	return info;
+}
+
+optional<vector<ShareManager::ShareItemInfo>> ShareManager::getDirectoryContent(const string& realPath) noexcept {
+	if(realPath.empty()) {
+		return nullopt;
+	}
+
+	RLock l(cs);
+	auto path = endsWithSeparator(realPath) ? realPath : realPath + PATH_SEPARATOR;
+	auto d = getDirectory(path);
+	if(!d) {
+		return nullopt;
+	}
+
+	vector<ShareItemInfo> ret;
+	std::vector<Directory::Ptr> dirs;
+	for(auto& child: d->directories) {
+		dirs.push_back(child.second);
+	}
+	std::sort(dirs.begin(), dirs.end(), [](const Directory::Ptr& a, const Directory::Ptr& b) {
+		return Util::stricmp(a->getRealName(), b->getRealName()) < 0;
+	});
+	for(auto& child: dirs) {
+		ShareItemInfo i;
+		i.directory = true;
+		i.name = child->getRealName();
+		i.realPath = path + child->getRealName() + PATH_SEPARATOR;
+		i.virtualPath = child->getADCPath();
+		i.size = child->getSize();
+		i.lastWrite = child->getLastWrite();
+		i.files = static_cast<int64_t>(child->files.size());
+		i.directories = static_cast<int64_t>(child->directories.size());
+		ret.push_back(std::move(i));
+	}
+	for(auto& file: d->files) {
+		ShareItemInfo i;
+		i.name = file.getName();
+		i.realPath = file.getRealPath();
+		i.virtualPath = file.getADCPath();
+		i.size = file.getSize();
+		i.tth = file.tth;
+		i.lastWrite = file.getLastWrite();
+		ret.push_back(std::move(i));
+	}
+	return ret;
+}
+
+vector<ShareManager::ShareItemInfo> ShareManager::findFiles(const TTHValue& tth) const {
+	vector<ShareItemInfo> ret;
+	RLock l(cs);
+	function<void (const Directory&)> collect = [&](const Directory& dir) {
+		for(const auto& file: dir.files) {
+			if(file.tth && *file.tth == tth) {
+				ShareItemInfo i;
+				i.name = file.getName();
+				i.realPath = file.getRealPath();
+				i.virtualPath = file.getADCPath();
+				i.size = file.getSize();
+				i.tth = file.tth;
+				i.lastWrite = file.getLastWrite();
+				ret.push_back(std::move(i));
+			}
+		}
+		for(const auto& child: dir.directories) {
+			collect(*child.second);
+		}
+	};
+	for(const auto& dir: directories) {
+		collect(*dir.second);
+	}
+	return ret;
+}
+
+StringList ShareManager::getDirectoryDupePaths(const string& virtualPath) const {
+	StringList ret;
+	auto trimmed = virtualPath;
+	while(!trimmed.empty() && (trimmed.back() == '/' || trimmed.back() == '\\')) {
+		trimmed.pop_back();
+	}
+	const auto slash = trimmed.find_last_of("/\\");
+	const auto name = slash == string::npos ? trimmed : trimmed.substr(slash + 1);
+	if(name.empty()) {
+		return ret;
+	}
+
+	RLock l(cs);
+	function<void (const Directory&)> collect = [&](const Directory& dir) {
+		for(const auto& child: dir.directories) {
+			if(Util::stricmp(child.second->getRealName(), name) == 0) {
+				ret.push_back(child.second->getRealPath(Util::emptyString));
+			}
+			collect(*child.second);
+		}
+	};
+	for(const auto& dir: directories) {
+		if(Util::stricmp(dir.second->getName(), name) == 0) {
+			for(const auto& root: getRealRoots(dir.second->getName())) {
+				ret.push_back(root);
+			}
+		}
+		collect(*dir.second);
+	}
+	return ret;
+}
+
+size_t ShareManager::refreshRoots(const StringList& realPaths) {
+	size_t queued = 0;
+	bool matched = false;
+	{
+		WLock l(cs);
+		for(const auto& path: realPaths) {
+			for(const auto& share: shares) {
+				if(Util::strnicmp(path, share.first, share.first.size()) == 0) {
+					matched = true;
+					if(std::find(pendingDirectories.begin(), pendingDirectories.end(), share.first) == pendingDirectories.end()) {
+						pendingDirectories.push_back(share.first);
+						++queued;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	if(!matched) {
+		throw ShareException(_("The path isn't inside a shared directory"));
+	}
+
+	if(queued) {
+		startPendingScan();
+	}
+	return queued;
+}
+
+bool ShareManager::isRealPathShared(const string& realPath) const noexcept {
+	if(realPath.empty()) {
+		return false;
+	}
+	RLock l(cs);
+	return isUnderSharedRoot(realPath, shares);
+}
+
+ShareManager::ShareStats ShareManager::getShareStats() const noexcept {
+	ShareStats stats;
+	RLock l(cs);
+	stats.roots = shares.size();
+	stats.size = sharedBytes;
+	stats.uniqueFiles = tthIndex.size();
+
+	const auto now = static_cast<int64_t>(time(nullptr));
+	int64_t ageSum = 0;
+	function<void (const Directory&)> count = [&](const Directory& dir) {
+		for(const auto& file: dir.files) {
+			++stats.files;
+			if(file.getLastWrite() > 0 && now > file.getLastWrite()) {
+				ageSum += now - file.getLastWrite();
+			}
+		}
+		for(const auto& child: dir.directories) {
+			++stats.directories;
+			count(*child.second);
+		}
+	};
+	for(const auto& dir: directories) {
+		count(*dir.second);
+	}
+	stats.averageFileAge = stats.files ? ageSum / static_cast<int64_t>(stats.files) : 0;
+	return stats;
+}
+
 int ShareManager::run() {
 	runRefresh();
 	runQueuedRefreshes();
@@ -2588,6 +2813,7 @@ void ShareManager::replaceTree(const string& virtualName, const Directory::Ptr& 
 }
 
 void ShareManager::runRefresh(function<void (float)> progressF) {
+	fire(ShareManagerListener::RefreshStarted(), refreshDirs);
 	// Folders shared under the same virtual name are scanned and applied together.
 	vector<pair<string, StringList>> groups;
 	size_t rootCount = 0;
@@ -2718,6 +2944,7 @@ void ShareManager::runRefresh(function<void (float)> progressF) {
 
 	refreshing.clear();
 	refreshActive = false;
+	fire(ShareManagerListener::RefreshCompleted());
 	if(refreshedDirs) {
 		saveShareCache();
 	}

@@ -2001,3 +2001,194 @@ TEST_F(webhubs, transfers_follow_the_connections) {
 
 	ClientManager::getInstance()->putClient(client);
 }
+
+TEST_F(webhubs, share_roots_profiles_and_lookups) {
+	addUser("viewer", "viewer-password", { "share_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "share_root_created", "share_root_updated", "share_root_removed" }) {
+		ASSERT_EQ(204, s.call("POST", string("share_roots/listeners/") + name)["code"]);
+	}
+	for(auto name: { "share_refresh_started", "share_refresh_completed" }) {
+		ASSERT_EQ(204, s.call("POST", string("share/listeners/") + name)["code"]);
+	}
+
+	const auto root = base / "shared";
+	std::filesystem::create_directories(root / "Music" / "Rock");
+	{ std::ofstream(root / "Music" / "Rock" / "a.mp3") << "audio data"; }
+	{ std::ofstream(root / "Music" / "b.txt") << "some text"; }
+	const string rootPath = root.u8string() + PATH_SEPARATOR;
+
+	EXPECT_TRUE(s.call("GET", "share_roots")["data"].empty());
+
+	EXPECT_EQ(422, s.call("POST", "share_roots", { { "path", "relative" } })["code"]);
+	auto missing = s.call("POST", "share_roots", { { "path", (root / "nothing").u8string() } });
+	EXPECT_EQ(422, missing["code"]);
+	EXPECT_EQ("path", missing["error"]["field"]);
+	auto badProfile = s.call("POST", "share_roots", { { "path", rootPath }, { "profiles", json::array({ 7 }) } });
+	EXPECT_EQ(422, badProfile["code"]);
+	EXPECT_EQ("profiles", badProfile["error"]["field"]);
+
+	auto added = s.call("POST", "share_roots", { { "path", rootPath }, { "virtual_name", "Stuff" } });
+	ASSERT_EQ(200, added["code"]) << added.dump();
+	const string id = added["data"]["id"];
+	EXPECT_EQ(39u, id.size());
+	EXPECT_EQ("Stuff", added["data"]["virtual_name"]);
+	EXPECT_EQ(rootPath, added["data"]["path"]);
+	EXPECT_EQ(0, added["data"]["profiles"][0]["id"]);
+	auto created = s.event("share_root_created");
+	ASSERT_FALSE(created.is_null());
+	EXPECT_EQ(id, created["data"]["id"]);
+
+	// The scan ends: the root says so.
+	bool scanned = false;
+	for(int i = 0; i < 20 && !scanned; ++i) {
+		auto e = s.event("share_root_updated");
+		if(e.is_null()) {
+			break;
+		}
+		scanned = e["data"]["status"]["id"] == "normal" && e["data"]["last_refresh_time"].get<int64_t>() > 0;
+	}
+	EXPECT_TRUE(scanned);
+
+	auto dupe = s.call("POST", "share_roots", { { "path", rootPath }, { "virtual_name", "Again" } });
+	EXPECT_EQ(422, dupe["code"]);
+	EXPECT_EQ("path", dupe["error"]["field"]);
+
+	auto list = s.call("GET", "share_roots");
+	ASSERT_EQ(1u, list["data"].size());
+	EXPECT_EQ(id, list["data"][0]["id"]);
+	auto one = s.call("GET", "share_roots/" + id);
+	ASSERT_EQ(200, one["code"]);
+	EXPECT_EQ("normal", one["data"]["status"]["id"]);
+	EXPECT_EQ(404, s.call("GET", "share_roots/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")["code"]);
+
+	// Hashing finishes: the share has its files.
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/stats")["data"]["unique_file_count"].get<int>() == 2; }, 15000));
+	auto stats = s.call("GET", "share/stats");
+	ASSERT_EQ(200, stats["code"]);
+	EXPECT_EQ(2, stats["data"]["total_file_count"]);
+	EXPECT_EQ(2, stats["data"]["total_directory_count"]);
+	EXPECT_EQ(19, stats["data"]["total_size"]);
+	EXPECT_EQ(1, stats["data"]["root_count"]);
+	EXPECT_EQ(1, stats["data"]["profile_count"]);
+
+	auto grouped = s.call("GET", "share/grouped_root_paths");
+	ASSERT_EQ(1u, grouped["data"].size());
+	EXPECT_EQ("Stuff", grouped["data"][0]["name"]);
+	EXPECT_EQ(rootPath, grouped["data"][0]["paths"][0]);
+
+	EXPECT_TRUE(s.call("POST", "share/check_path_shared", { { "path", (root / "Music" / "b.txt").u8string() } })["data"]["is_shared"].get<bool>());
+	EXPECT_FALSE(s.call("POST", "share/check_path_shared", { { "path", (base / "elsewhere").u8string() } })["data"]["is_shared"].get<bool>());
+	EXPECT_EQ(204, s.call("POST", "share/validate_path", { { "path", (root / "Music" / "b.txt").u8string() } })["code"]);
+	EXPECT_EQ(417, s.call("POST", "share/validate_path", { { "path", root.parent_path().u8string() } })["code"]);
+	EXPECT_EQ(404, s.call("POST", "share/validate_path", { { "path", (root / "nope.bin").u8string() } })["code"]);
+
+	// Look things up by path and by hash.
+	const string musicPath = (root / "Music").u8string() + PATH_SEPARATOR;
+	auto dir = s.call("POST", "share/directories/by_real", { { "path", musicPath } });
+	ASSERT_EQ(200, dir["code"]) << dir.dump();
+	EXPECT_EQ("Music", dir["data"]["name"]);
+	EXPECT_EQ("/Stuff/Music/", dir["data"]["virtual_path"]);
+	EXPECT_EQ(19, dir["data"]["size"]);
+	EXPECT_EQ("directory", dir["data"]["type"]["id"]);
+	EXPECT_EQ(1, dir["data"]["type"]["files"]);
+	EXPECT_EQ(1, dir["data"]["type"]["directories"]);
+	EXPECT_EQ(422, s.call("POST", "share/directories/by_real", { { "path", (root / "Missing").u8string() } })["code"]);
+
+	auto content = s.call("POST", "share/directories/by_real/content/0/10", { { "path", musicPath } });
+	ASSERT_EQ(200, content["code"]) << content.dump();
+	ASSERT_EQ(2u, content["data"].size());
+	EXPECT_EQ("Rock", content["data"][0]["name"]);
+	EXPECT_EQ("directory", content["data"][0]["type"]["id"]);
+	EXPECT_EQ("b.txt", content["data"][1]["name"]);
+
+	const string filePath = (root / "Music" / "Rock" / "a.mp3").u8string();
+	auto file = s.call("POST", "share/files/by_real", { { "path", filePath } });
+	ASSERT_EQ(200, file["code"]) << file.dump();
+	EXPECT_EQ("a.mp3", file["data"]["name"]);
+	EXPECT_EQ(10, file["data"]["size"]);
+	EXPECT_EQ("/Stuff/Music/Rock/a.mp3", file["data"]["virtual_path"]);
+	EXPECT_EQ("audio", file["data"]["type"]["content_type"]);
+	const string tth = file["data"]["tth"];
+	EXPECT_EQ(39u, tth.size());
+	EXPECT_EQ(422, s.call("POST", "share/files/by_real", { { "path", (root / "Music" / "nope.mp3").u8string() } })["code"]);
+
+	auto byHash = s.call("GET", "share/files/" + tth);
+	ASSERT_EQ(200, byHash["code"]);
+	ASSERT_EQ(1u, byHash["data"].size());
+	EXPECT_EQ(filePath, byHash["data"][0]["path"]);
+	auto dupeByHash = s.call("POST", "share/find_dupe_paths", { { "tth", tth } });
+	ASSERT_EQ(1u, dupeByHash["data"].size());
+	EXPECT_EQ(filePath, dupeByHash["data"][0]);
+	auto dupeByName = s.call("POST", "share/find_dupe_paths", { { "path", "/Elsewhere/Rock/" } });
+	ASSERT_EQ(200, dupeByName["code"]);
+	ASSERT_EQ(1u, dupeByName["data"].size());
+	EXPECT_EQ((root / "Music" / "Rock").u8string() + PATH_SEPARATOR, dupeByName["data"][0]);
+
+	auto found = s.call("POST", "share/search", { { "query", { { "pattern", "b.txt" } } }, { "options", { { "max_results", 10 } } } });
+	ASSERT_EQ(200, found["code"]) << found.dump();
+	ASSERT_EQ(1u, found["data"].size());
+	EXPECT_EQ("b.txt", found["data"][0]["name"]);
+	EXPECT_EQ(9, found["data"][0]["size"]);
+	EXPECT_EQ(400, s.call("POST", "share/search", { { "query", json::object() } })["code"]);
+
+	// Refresh
+	auto refreshed = s.call("POST", "share/refresh", json::object());
+	ASSERT_EQ(200, refreshed["code"]) << refreshed.dump();
+	EXPECT_TRUE(refreshed["data"]["result"] == "started" || refreshed["data"]["result"] == "queued");
+	auto started = s.event("share_refresh_started");
+	ASSERT_FALSE(started.is_null());
+	EXPECT_TRUE(started["data"]["task"]["running"].get<bool>());
+	auto completed = s.event("share_refresh_completed");
+	ASSERT_FALSE(completed.is_null());
+	EXPECT_TRUE(completed["data"].contains("results"));
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/refresh/tasks")["data"].empty(); }));
+
+	EXPECT_EQ(200, s.call("POST", "share/refresh/paths", { { "paths", json::array({ musicPath }) } })["code"]);
+	EXPECT_EQ(417, s.call("POST", "share/refresh/paths", { { "paths", json::array({ (base / "elsewhere").u8string() }) } })["code"]);
+	EXPECT_EQ(200, s.call("POST", "share/refresh/virtual", { { "path", "/Stuff/" } })["code"]);
+	EXPECT_EQ(400, s.call("DELETE", "share/refresh/tasks/12")["code"]);
+	EXPECT_EQ(501, s.call("DELETE", "share/refresh")["code"]);
+	EXPECT_TRUE(waitUntil([&] { return !s.call("GET", "share_roots/" + id)["data"]["status"]["id"].is_null() && s.call("GET", "share_roots/" + id)["data"]["status"]["id"] == "normal"; }));
+
+	// Rename, then remove
+	auto renamed = s.call("PATCH", "share_roots/" + id, { { "virtual_name", "Renamed" } });
+	ASSERT_EQ(200, renamed["code"]) << renamed.dump();
+	EXPECT_EQ("Renamed", renamed["data"]["virtual_name"]);
+	EXPECT_EQ(422, s.call("PATCH", "share_roots/" + id, { { "virtual_name", "" } })["code"]);
+	EXPECT_EQ("Renamed", s.call("GET", "share/grouped_root_paths")["data"][0]["name"]);
+	EXPECT_EQ(204, s.call("DELETE", "share_roots/" + id)["code"]);
+	auto removed = s.event("share_root_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(id, removed["data"]["id"]);
+	EXPECT_EQ(404, s.call("GET", "share_roots/" + id)["code"]);
+	EXPECT_TRUE(s.call("GET", "share_roots")["data"].empty());
+	EXPECT_EQ(404, s.call("DELETE", "share_roots/" + id)["code"]);
+
+	// One profile, no exclusions, no temporary items
+	auto profiles = s.call("GET", "share_profiles");
+	ASSERT_EQ(1u, profiles["data"].size());
+	EXPECT_EQ(0, profiles["data"][0]["id"]);
+	EXPECT_TRUE(profiles["data"][0]["default"].get<bool>());
+	EXPECT_EQ(200, s.call("GET", "share_profiles/0")["code"]);
+	EXPECT_EQ(200, s.call("GET", "share_profiles/default")["code"]);
+	EXPECT_EQ(404, s.call("GET", "share_profiles/1")["code"]);
+	EXPECT_EQ(204, s.call("POST", "share_profiles/0/default")["code"]);
+	EXPECT_EQ(501, s.call("POST", "share_profiles", { { "name", "Other" } })["code"]);
+	EXPECT_EQ(501, s.call("DELETE", "share_profiles/0")["code"]);
+	EXPECT_TRUE(s.call("GET", "share/excludes")["data"].empty());
+	EXPECT_EQ(501, s.call("POST", "share/excludes/add", { { "path", rootPath } })["code"]);
+	EXPECT_TRUE(s.call("GET", "share/temp_shares")["data"].empty());
+	EXPECT_EQ(400, s.call("DELETE", "share/temp_shares/5")["code"]);
+
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/share_roots", "", bearer(viewer)).status);
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/share/stats", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/share_roots", json({ { "path", rootPath } }).dump(), bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/share/refresh", "{}", bearer(viewer)).status);
+}

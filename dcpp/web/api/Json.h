@@ -54,6 +54,7 @@ namespace status {
 	constexpr int conflict = 409;
 	constexpr int payload_too_large = 413;
 	constexpr int precondition_failed = 412;
+	constexpr int expectation_failed = 417;
 	constexpr int unprocessable_entity = 422;
 	constexpr int precondition_required = 428;
 	constexpr int too_many_requests = 429;

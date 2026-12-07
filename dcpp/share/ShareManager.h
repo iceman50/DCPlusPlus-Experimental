@@ -33,6 +33,8 @@
 #include <dcpp/search/SearchManager.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/hash/HashManagerListener.h>
+#include <dcpp/share/ShareManagerListener.h>
+#include <dcpp/core/Speaker.h>
 #include <dcpp/queue/QueueManagerListener.h>
 
 #include <dcpp/core/classes/Exception.h>
@@ -69,7 +71,7 @@ class SQLiteStatement;
 
 struct ShareLoader;
 namespace pft { class PrivatePathScanner; }
-class ShareManager : public Singleton<ShareManager>, private SettingsManagerListener, private Thread, private TimerManagerListener,
+class ShareManager : public Singleton<ShareManager>, public Speaker<ShareManagerListener>, private SettingsManagerListener, private Thread, private TimerManagerListener,
 	private HashManagerListener, private QueueManagerListener
 {
 public:
@@ -191,6 +193,45 @@ public:
 	SearchResultList search(const string& nmdcString, int searchType, int64_t size, int fileType, size_t maxResults, const string& hubUrl) noexcept;
 
 	StringPairList getDirectories() const noexcept;
+
+	/** A shared file or folder as the web API shows it. */
+	struct ShareItemInfo {
+		bool directory = false;
+		string name;
+		string realPath;
+		string virtualPath;
+		int64_t size = 0;
+		optional<TTHValue> tth;
+		time_t lastWrite = 0;
+		/** For a folder: how many files and folders it holds directly. */
+		int64_t files = 0;
+		int64_t directories = 0;
+	};
+	/** The shared file or folder at the real path (a folder's path ends with a separator). */
+	optional<ShareItemInfo> getItemByRealPath(const string& realPath, bool wantDirectory) noexcept;
+	/** What the shared folder at the real path holds: its folders, then its files. */
+	optional<vector<ShareItemInfo>> getDirectoryContent(const string& realPath) noexcept;
+	/** The shared files with this hash. */
+	vector<ShareItemInfo> findFiles(const TTHValue& tth) const;
+	/** The real paths of the shared folders whose name is the last name of the path ("/Music/Rock/" gives every shared "Rock"). */
+	StringList getDirectoryDupePaths(const string& virtualPath) const;
+	/** Scan the shared roots that hold these paths again, in the background (a root is scanned whole).
+	 * @throw ShareException when none of the paths is shared. @return how many roots were queued */
+	size_t refreshRoots(const StringList& realPaths);
+	/** Whether the path is a shared root or inside one. */
+	bool isRealPathShared(const string& realPath) const noexcept;
+	/** What the share holds: folders, files and the age of the files (seconds since modified, on average). */
+	struct ShareStats {
+		size_t files = 0;
+		size_t uniqueFiles = 0;
+		size_t directories = 0;
+		int64_t size = 0;
+		int64_t averageFileAge = 0;
+		size_t roots = 0;
+	};
+	ShareStats getShareStats() const noexcept;
+	/** When the last full refresh ended (a tick), or zero before the first. */
+	uint64_t getLastRefreshTick() const noexcept { return lastFullUpdate; }
 
 	MemoryInputStream* generatePartialList(const string& dir, bool recurse) const;
 	MemoryInputStream* generatePartialList(const string& dir, bool recurse, const string& hubUrl) const;

@@ -85,6 +85,29 @@ class Dev:
                         # must carry their own shell quoting.
                         self.env[tool_ref] = '"%s"' % tool_path
 
+            # The object list of the core library outgrew one command line (cmd.exe takes 8191
+            # characters), and SCons' own response-file wrapper splits a program path with a space in
+            # it, so write the response file here.
+            if "mingw" in self.env["TOOLS"] and sys.platform == "win32":
+                import subprocess
+                from SCons.Action import Action
+
+                def archive(target, source, env):
+                    archive_path = str(target[0])
+                    response_path = archive_path + ".rsp"
+                    with open(response_path, "w") as response:
+                        for obj in source:
+                            response.write('"%s"' % str(obj).replace("\\", "/") + chr(10))
+                    try:
+                        command = [env.subst("$AR").strip('"')]
+                        command += env.subst("$ARFLAGS").split()
+                        command += [archive_path, "@" + response_path]
+                        return subprocess.call(command)
+                    finally:
+                        os.remove(response_path)
+
+                self.env["ARCOM"] = Action(archive, "$ARCOMSTR")
+
             # when cross-compiling, be explicit about bin extensions.
             if sys.platform != "win32":
                 self.env["PROGSUFFIX"] = ".exe"
