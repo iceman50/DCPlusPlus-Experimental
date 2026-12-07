@@ -402,6 +402,10 @@ json HubApi::serializeCounts(const HubEntry::Counts& counts) {
 
 json HubApi::serializeHub(const HubEntry::Ptr& hub) {
 	const auto s = hub->getSnapshot();
+	uint32_t favoriteId = 0;
+	if(auto* server = WebServerManager::getInstance()) {
+		favoriteId = server->getFavoriteHubs().findIdByUrl(hub->getUrl());
+	}
 	return {
 		{ "identity", {
 			{ "name", s.name.empty() ? hub->getUrl() : s.name },
@@ -411,7 +415,7 @@ json HubApi::serializeHub(const HubEntry::Ptr& hub) {
 		{ "connect_state", hub->serializeConnectState() },
 		{ "hub_url", hub->getUrl() },
 		{ "id", hub->getId() },
-		{ "favorite_hub", nullptr },
+		{ "favorite_hub", favoriteId ? json(favoriteId) : json() },
 		{ "message_counts", hub->getChat().serializeCounts() },
 		{ "encryption", s.secure ? json({ { "str", s.tlsInfo }, { "trusted", s.trusted } }) : json() },
 		{ "settings", serializeSettings(s) }

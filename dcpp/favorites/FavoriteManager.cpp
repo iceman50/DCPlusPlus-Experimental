@@ -294,6 +294,7 @@ void FavoriteManager::editFavorite(FavoriteHubEntry* entry, const std::function<
 		}
 		rebuildServerKeys();
 	}
+	fire(FavoriteManagerListener::FavoriteUpdated(), entry);
 	save();
 }
 

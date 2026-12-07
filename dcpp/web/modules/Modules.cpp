@@ -21,6 +21,7 @@
 #include <dcpp/web/WebServerManager.h>
 #include <dcpp/web/modules/ConnectivityApi.h>
 #include <dcpp/web/modules/EventApi.h>
+#include <dcpp/web/modules/FavoriteHubApi.h>
 #include <dcpp/web/modules/HistoryApi.h>
 #include <dcpp/web/modules/HubApi.h>
 #include <dcpp/web/modules/PrivateChatApi.h>
@@ -45,6 +46,7 @@ void add(WebServerManager& manager, const char* name) {
 void registerModules(WebServerManager& manager) {
 	add<ConnectivityApi>(manager, "connectivity");
 	add<EventApi>(manager, "events");
+	add<FavoriteHubApi>(manager, "favorite_hubs");
 	add<HistoryApi>(manager, "histories");
 	add<HubApi>(manager, "hubs");
 	add<PrivateChatApi>(manager, "private_chat");

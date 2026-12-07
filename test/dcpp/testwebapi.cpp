@@ -1653,3 +1653,109 @@ TEST_F(webhubs, histories_remember_strings_and_recent_sessions) {
 
 	ClientManager::getInstance()->putClient(client);
 }
+
+TEST_F(webhubs, favorite_hubs_are_listed_edited_and_follow_their_hub) {
+	addUser("viewer", "viewer-password", { "favorite_hubs_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "favorite_hub_created", "favorite_hub_updated", "favorite_hub_removed" }) {
+		ASSERT_EQ(204, s.call("POST", string("favorite_hubs/listeners/") + name)["code"]);
+	}
+
+	EXPECT_TRUE(s.call("GET", "favorite_hubs/0/50")["data"].empty());
+
+	// A favorite needs a name and an address.
+	auto missing = s.call("POST", "favorite_hubs", { { "name", "Test" } });
+	EXPECT_EQ(422, missing["code"]);
+	EXPECT_EQ("hub_url", missing["error"]["field"]);
+	EXPECT_EQ(422, s.call("POST", "favorite_hubs", { { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "favorite_hubs", { { "name", "Test" }, { "hub_url", "dchub://127.0.0.1:1" }, { "show_joins", "yes" } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "favorite_hubs", { { "name", "Test" }, { "hub_url", "dchub://127.0.0.1:1" }, { "connection_mode_v4", 77 } })["code"]);
+
+	auto created = s.call("POST", "favorite_hubs", { { "name", "Test" }, { "hub_url", "dchub://127.0.0.1:1" }, { "nick", "tester" }, { "hub_description", "A hub" }, { "password", "secret" } });
+	ASSERT_EQ(200, created["code"]) << created.dump();
+	const int id = created["data"]["id"];
+	EXPECT_EQ("Test", created["data"]["name"]);
+	EXPECT_EQ("dchub://127.0.0.1:1", created["data"]["hub_url"]);
+	EXPECT_EQ("tester", created["data"]["nick"]);
+	EXPECT_TRUE(created["data"]["has_password"].get<bool>());
+	EXPECT_FALSE(created["data"]["auto_connect"].get<bool>());
+	EXPECT_TRUE(created["data"]["show_joins"].is_null());
+	EXPECT_TRUE(created["data"]["connection_mode_v4"].is_null());
+	EXPECT_EQ(0, created["data"]["connect_state"]["id"]);
+
+	auto ev = s.event("favorite_hub_created");
+	ASSERT_FALSE(ev.is_null());
+	EXPECT_EQ(id, ev["data"]["id"]);
+
+	// The same address again is a clash.
+	auto dup = s.call("POST", "favorite_hubs", { { "name", "Other" }, { "hub_url", "dchub://127.0.0.1:1" } });
+	EXPECT_EQ(422, dup["code"]);
+	EXPECT_EQ("hub_url", dup["error"]["field"]);
+
+	const string path = "favorite_hubs/" + std::to_string(id);
+	EXPECT_EQ(200, s.call("GET", path)["code"]);
+	EXPECT_EQ(404, s.call("GET", "favorite_hubs/99999")["code"]);
+	auto list = s.call("GET", "favorite_hubs/0/50");
+	ASSERT_EQ(1u, list["data"].size());
+	EXPECT_EQ(id, list["data"][0]["id"]);
+
+	// Changing some settings leaves the others; null puts a setting back to the default.
+	auto patched = s.call("PATCH", path, { { "nick", "other" }, { "show_joins", true }, { "connection_mode_v4", 2 }, { "auto_connect", true } });
+	ASSERT_EQ(200, patched["code"]) << patched.dump();
+	EXPECT_EQ("other", patched["data"]["nick"]);
+	EXPECT_EQ("Test", patched["data"]["name"]);
+	EXPECT_TRUE(patched["data"]["show_joins"].get<bool>());
+	EXPECT_EQ(2, patched["data"]["connection_mode_v4"]);
+	EXPECT_TRUE(patched["data"]["has_password"].get<bool>());
+	auto updated = s.event("favorite_hub_updated");
+	ASSERT_FALSE(updated.is_null());
+	EXPECT_EQ("other", updated["data"]["nick"]);
+
+	patched = s.call("PATCH", path, { { "show_joins", nullptr }, { "password", "" } });
+	ASSERT_EQ(200, patched["code"]);
+	EXPECT_TRUE(patched["data"]["show_joins"].is_null());
+	EXPECT_FALSE(patched["data"]["has_password"].get<bool>());
+	EXPECT_EQ(422, s.call("PATCH", path, { { "name", "" } })["code"]);
+	EXPECT_EQ(404, s.call("PATCH", "favorite_hubs/99999", { { "nick", "x" } })["code"]);
+	EXPECT_EQ(422, s.call("PATCH", path, { { "share_profile", 5 } })["code"]);
+
+	// A second favorite can't take the first one's address.
+	auto second = s.call("POST", "favorite_hubs", { { "name", "Second" }, { "hub_url", "dchub://127.0.0.1:2" } });
+	ASSERT_EQ(200, second["code"]);
+	const string secondPath = "favorite_hubs/" + std::to_string(second["data"]["id"].get<int>());
+	EXPECT_EQ(422, s.call("PATCH", secondPath, { { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
+	EXPECT_EQ(200, s.call("PATCH", secondPath, { { "hub_url", "dchub://127.0.0.1:2" } })["code"]);
+
+	// A hub opened at the favorite's address knows the favorite and the favorite knows the hub.
+	auto hub = s.call("POST", "hubs", { { "hub_url", "dchub://127.0.0.1:1" } });
+	ASSERT_EQ(200, hub["code"]);
+	EXPECT_EQ(id, hub["data"]["favorite_hub"]);
+	const int hubId = hub["data"]["id"];
+	const auto stateSeen = [&] {
+		// Connecting at first; the refused connection ends it.
+		auto f = s.call("GET", path);
+		return f["data"]["connect_state"]["current_hub_id"].get<int>() == hubId || f["data"]["connect_state"]["id"].get<int>() == 0;
+	};
+	EXPECT_TRUE(waitUntil(stateSeen));
+	EXPECT_EQ(204, s.call("DELETE", "hubs/" + std::to_string(hubId))["code"]);
+
+	// A viewer can read the favorites but not change them.
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "DELETE", "/api/v1/" + path, "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "PATCH", "/api/v1/" + path, "{}", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/favorite_hubs", "{}", bearer(viewer)).status);
+
+	EXPECT_EQ(204, s.call("DELETE", path)["code"]);
+	auto removed = s.event("favorite_hub_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(id, removed["data"]["id"]);
+	EXPECT_EQ(404, s.call("GET", path)["code"]);
+	EXPECT_EQ(404, s.call("DELETE", path)["code"]);
+	EXPECT_EQ(1u, s.call("GET", "favorite_hubs/0/50")["data"].size());
+}
