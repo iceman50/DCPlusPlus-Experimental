@@ -22,6 +22,7 @@
 #include <dcpp/web/WebServerManager.h>
 #include <dcpp/web/api/CoreCall.h>
 #include <dcpp/web/api/Session.h>
+#include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/EventApi.h>
 #include <dcpp/web/modules/UserUtils.h>
 
@@ -41,7 +42,7 @@ const std::vector<std::string> statusTypes = { "system", "private", "server", "s
 PrivateChatSessionApi::PrivateChatSessionApi(PrivateChatApi* parent, const PrivateChatEntry::Ptr& chat) :
 	EntityModule(parent, chat->getId()), chat(chat)
 {
-	createSubscriptions({ "private_chat_updated", "private_chat_message", "private_chat_status" });
+	createSubscriptions({ "private_chat_updated", "private_chat_message", "private_chat_status", "private_chat_text_command" });
 
 	handler(Access::PRIVATE_CHAT_EDIT, METHOD_PATCH, {}, &PrivateChatSessionApi::handleUpdateChat);
 
@@ -91,9 +92,21 @@ void PrivateChatSessionApi::onChatMessage(const ChatEntryPtr& message) {
 	sendMessageCounts();
 }
 
-void PrivateChatSessionApi::onStatusMessage(const ChatEntryPtr& message) {
+void PrivateChatSessionApi::onStatusMessage(const ChatEntryPtr& message, const std::string& owner) {
+	if(!owner.empty()) {
+		// An answer to one session (it isn't kept in the chat, so the counts stay).
+		if(owner == chatOwnerId(*session)) {
+			maybeSend("private_chat_status", [&] { return ChatCache::serialize(*message); });
+		}
+		return;
+	}
+
 	maybeSend("private_chat_status", [&] { return ChatCache::serialize(*message); });
 	sendMessageCounts();
+}
+
+void PrivateChatSessionApi::onTextCommand(const json& command) {
+	maybeSend("private_chat_text_command", [&] { return command; });
 }
 
 int PrivateChatSessionApi::handleUpdateChat(ApiRequest& request) {
@@ -136,6 +149,16 @@ int PrivateChatSessionApi::handlePostChatMessage(ApiRequest& request) {
 	const auto id = chat->getId();
 	auto* server = session->getServer();
 	fireOutgoingHook(*server, chat->getUser(), chat->getHubUrl(), text, thirdPerson);
+
+	if(isChatCommand(text)) {
+		// A command isn't chat: the clients that listen get it, the user doesn't.
+		auto command = chatCommandEvent(text, *session);
+		if(!command.is_null()) {
+			server->getPrivateChatService().postCommand(chat, command);
+		}
+		return status::no_content;
+	}
+
 	return answerFromCore(request, [server, id, text, thirdPerson]() -> json {
 		server->getPrivateChatService().sendMessage(id, text, thirdPerson);
 		return json();
@@ -148,7 +171,10 @@ int PrivateChatSessionApi::handlePostStatusMessage(ApiRequest& request) {
 	const auto severity = EventApi::parseSeverity(JsonUtil::getField<std::string>("severity", body, false), "severity");
 	const auto type = JsonUtil::getEnumFieldDefault("type", body, "system", statusTypes);
 
-	session->getServer()->getPrivateChatService().addStatus(chat, text, severity, type, std::string());
+	const auto owner = JsonUtil::getOptionalFieldDefault<std::string>("owner", body, std::string());
+
+	// The label tells who posted it.
+	session->getServer()->getPrivateChatService().addStatus(chat, text, severity, type, session->getUser()->getUserName(), owner);
 	return status::no_content;
 }
 
@@ -191,7 +217,8 @@ int PrivateChatSessionApi::handleGetHighlight(ApiRequest& request) {
 
 PrivateChatApi::PrivateChatApi(Session* s) : HookApiModule(s, Access::PRIVATE_CHAT_VIEW, Access::PRIVATE_CHAT_EDIT), strand(*this) {
 	createHook("private_chat_outgoing_message_hook");
-	createSubscriptions({ "private_chat_created", "private_chat_removed", "private_chat_updated", "private_chat_message", "private_chat_status" });
+	createSubscriptions({ "private_chat_created", "private_chat_removed", "private_chat_updated", "private_chat_message", "private_chat_status",
+		"private_chat_text_command" });
 
 	handler(Access::PRIVATE_CHAT_VIEW, METHOD_GET, {}, &PrivateChatApi::handleGetChats);
 	handler(Access::PRIVATE_CHAT_EDIT, METHOD_POST, {}, &PrivateChatApi::handlePostChat);
@@ -376,8 +403,12 @@ void PrivateChatApi::on(PrivateChatServiceListener::ChatMessageAdded, const Priv
 	postToChild(chat, [message](PrivateChatSessionApi& c) { c.onChatMessage(message); });
 }
 
-void PrivateChatApi::on(PrivateChatServiceListener::StatusMessageAdded, const PrivateChatEntry::Ptr& chat, const ChatEntryPtr& message) noexcept {
-	postToChild(chat, [message](PrivateChatSessionApi& c) { c.onStatusMessage(message); });
+void PrivateChatApi::on(PrivateChatServiceListener::StatusMessageAdded, const PrivateChatEntry::Ptr& chat, const ChatEntryPtr& message, const std::string& owner) noexcept {
+	postToChild(chat, [message, owner](PrivateChatSessionApi& c) { c.onStatusMessage(message, owner); });
+}
+
+void PrivateChatApi::on(PrivateChatServiceListener::ChatCommand, const PrivateChatEntry::Ptr& chat, const json& command) noexcept {
+	postToChild(chat, [command](PrivateChatSessionApi& c) { c.onTextCommand(command); });
 }
 
 }

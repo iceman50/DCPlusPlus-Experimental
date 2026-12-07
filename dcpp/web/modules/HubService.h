@@ -129,17 +129,21 @@ public:
 	typedef X<8> UsersCleared;
 	/** A private message came or went through the hub; for the private chats. */
 	typedef X<9> PrivateMessage;
+	/** A chat text starting with a slash was posted: the command (see chatCommandEvent), not sent to the hub. */
+	typedef X<10> ChatCommand;
 
 	virtual void on(HubCreated, const HubEntry::Ptr&) noexcept { }
 	virtual void on(HubRemoved, const HubEntry::Ptr&) noexcept { }
 	virtual void on(HubUpdated, const HubEntry::Ptr&, const std::set<std::string>&) noexcept { }
 	virtual void on(ChatMessageAdded, const HubEntry::Ptr&, const ChatEntryPtr&) noexcept { }
-	virtual void on(StatusMessageAdded, const HubEntry::Ptr&, const ChatEntryPtr&) noexcept { }
+	/** The last argument is the owner: when set, only the session with that owner id is to get the message. */
+	virtual void on(StatusMessageAdded, const HubEntry::Ptr&, const ChatEntryPtr&, const std::string&) noexcept { }
 	virtual void on(UserAdded, const HubEntry::Ptr&, const HubUserPtr&) noexcept { }
 	virtual void on(UserUpdated, const HubEntry::Ptr&, const HubUserPtr&, const PropertyIdSet&) noexcept { }
 	virtual void on(UserRemoved, const HubEntry::Ptr&, const HubUserPtr&) noexcept { }
 	virtual void on(UsersCleared, const HubEntry::Ptr&) noexcept { }
 	virtual void on(PrivateMessage, const HubEntry::Ptr&, const ChatMessage&) noexcept { }
+	virtual void on(ChatCommand, const HubEntry::Ptr&, const json&) noexcept { }
 };
 
 /**
@@ -186,7 +190,13 @@ public:
 	HubEntry::Ptr followRedirect(uint32_t id);
 
 	/** Write a line in the hub's chat (not sent to the hub). */
-	ChatEntryPtr addStatus(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity, const std::string& type, const std::string& label);
+	/** @param owner for a message to one session only (not kept in the chat): its owner id (see chatOwnerId) */
+	/** The hubs with one of the addresses (canonical forms, Util::hubUrlKey) got in or out of the favorites: tell the sessions. */
+	void favoriteChanged(const std::vector<std::string>& keys);
+	/** Tell the sessions that listen about a command typed in the hub's chat. */
+	void postCommand(const HubEntry::Ptr& hub, const json& command) { fire(HubServiceListener::ChatCommand(), hub, command); }
+	ChatEntryPtr addStatus(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity, const std::string& type, const std::string& label,
+		const std::string& owner = std::string());
 
 	/** Send a private message to a user of the hub. @throws std::runtime_error with the reason */
 	void sendPrivateMessage(const std::string& cid, const std::string& hubUrl, const std::string& text, bool thirdPerson);
@@ -226,7 +236,8 @@ private:
 	void setState(const HubEntry::Ptr& hub, HubEntry::ConnectState state, const std::string& redirectUrl = std::string());
 	void clearUsers(const HubEntry::Ptr& hub);
 	void upsertUser(const HubEntry::Ptr& hub, const OnlineUser& user);
-	ChatEntryPtr status(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity, const std::string& type, const std::string& label);
+	ChatEntryPtr status(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity, const std::string& type, const std::string& label,
+		const std::string& owner = std::string());
 	WebServerManager* const server;
 	std::atomic<bool> running { false };
 

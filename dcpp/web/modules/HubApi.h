@@ -45,7 +45,8 @@ public:
 
 	void onHubUpdated(const std::set<std::string>& fields);
 	void onChatMessage(const ChatEntryPtr& message);
-	void onStatusMessage(const ChatEntryPtr& message);
+	void onStatusMessage(const ChatEntryPtr& message, const std::string& owner);
+	void onTextCommand(const json& command);
 	void onUserAdded(const HubUserPtr& user);
 	void onUserUpdated(const HubUserPtr& user, const PropertyIdSet& changed);
 	void onUserRemoved(const HubUserPtr& user);
@@ -58,6 +59,7 @@ private:
 	int handleReconnect(ApiRequest& request);
 	int handlePassword(ApiRequest& request);
 	int handleRedirect(ApiRequest& request);
+	int handleFavorite(ApiRequest& request);
 	int handleGetCounts(ApiRequest& request);
 	int handleGetUsers(ApiRequest& request);
 	int handleGetUserByCid(ApiRequest& request);
@@ -116,7 +118,8 @@ private:
 	void on(HubServiceListener::HubRemoved, const HubEntry::Ptr& hub) noexcept override;
 	void on(HubServiceListener::HubUpdated, const HubEntry::Ptr& hub, const std::set<std::string>& fields) noexcept override;
 	void on(HubServiceListener::ChatMessageAdded, const HubEntry::Ptr& hub, const ChatEntryPtr& message) noexcept override;
-	void on(HubServiceListener::StatusMessageAdded, const HubEntry::Ptr& hub, const ChatEntryPtr& message) noexcept override;
+	void on(HubServiceListener::StatusMessageAdded, const HubEntry::Ptr& hub, const ChatEntryPtr& message, const std::string& owner) noexcept override;
+	void on(HubServiceListener::ChatCommand, const HubEntry::Ptr& hub, const json& command) noexcept override;
 	void on(HubServiceListener::UserAdded, const HubEntry::Ptr& hub, const HubUserPtr& user) noexcept override;
 	void on(HubServiceListener::UserUpdated, const HubEntry::Ptr& hub, const HubUserPtr& user, const PropertyIdSet& changed) noexcept override;
 	void on(HubServiceListener::UserRemoved, const HubEntry::Ptr& hub, const HubUserPtr& user) noexcept override;

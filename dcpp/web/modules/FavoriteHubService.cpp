@@ -209,6 +209,7 @@ void FavoriteHubService::on(FavoriteManagerListener::FavoriteAdded, const Favori
 	if(auto item = addItem(entry)) {
 		item->setConnectState(computeConnectState(*item, server->getHubService().getHubs()));
 		fire(FavoriteHubServiceListener::Added(), item);
+		server->getHubService().favoriteChanged(item->getData()->keys);
 	}
 }
 
@@ -232,6 +233,7 @@ void FavoriteHubService::on(FavoriteManagerListener::FavoriteRemoved, const Favo
 
 	if(item) {
 		fire(FavoriteHubServiceListener::Removed(), item);
+		server->getHubService().favoriteChanged(item->getData()->keys);
 	}
 }
 
@@ -256,6 +258,7 @@ void FavoriteHubService::on(FavoriteManagerListener::FavoriteUpdated, const Favo
 		// The address may have changed what the favorite is connected to.
 		item->setConnectState(computeConnectState(*item, server->getHubService().getHubs()));
 		fire(FavoriteHubServiceListener::Updated(), item, false);
+		server->getHubService().favoriteChanged(item->getData()->keys);
 	}
 }
 

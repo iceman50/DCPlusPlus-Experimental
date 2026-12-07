@@ -65,6 +65,8 @@
 #include <dcpp/core/version.h>
 #include <dcpp/recents/WindowInfo.h>
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/modules/CoreSettings.h>
+#include <dcpp/web/modules/SettingApi.h>
 
 #include <dwt/Application.h>
 #include <dwt/DWTException.h>
@@ -302,6 +304,20 @@ lockedStatus(false)
 	web::WebServerManager::getInstance()->setShutdownF([this] { callAsync([this] { close(true); }); });
 	// Hubs and the like belong to the windows, which use them on this thread; the web API changes them here too.
 	web::WebServerManager::getInstance()->setCoreExecutor([this](std::function<void ()> f) { callAsync(std::move(f)); });
+	// The settings the web API changes are applied as the settings window applies them (this runs on this thread).
+	web::SettingApi::setCoreSettingsChanged([](unsigned effects) {
+		if(effects & web::CoreSettings::EFFECT_CONNECTIVITY) {
+			try {
+				ConnectivityManager::getInstance()->setup(true, true);
+			} catch(const Exception& e) {
+				LogManager::getInstance()->message(e.getError(), LogMessage::SEV_ERROR, _("Application"));
+			}
+		}
+		if(effects & web::CoreSettings::EFFECT_PROXY) {
+			Socket::socksUpdated();
+		}
+		ClientManager::getInstance()->infoUpdated();
+	});
 
 	callAsync([this] {
 		int cmdShow = dwt::Application::instance().getCmdShow();
@@ -1269,6 +1285,7 @@ bool MainWindow::handleClosing() {
 			web::WebServerManager::getInstance()->setShutdownF(nullptr);
 			// Nothing may touch hubs while the windows go away.
 			web::WebServerManager::getInstance()->setCoreExecutor([](std::function<void ()>) { });
+			web::SettingApi::setCoreSettingsChanged(nullptr);
 			geoUpdater.stop();
 			saveWindowSettings();
 
@@ -1410,7 +1427,12 @@ void MainWindow::updateStatus() {
 
 	if(SETTING(AWAY_IDLE)) {
 		LASTINPUTINFO info = { sizeof(LASTINPUTINFO) };
-		if((::GetLastInputInfo(&info) && static_cast<int64_t>(::GetTickCount() - info.dwTime) > SETTING(AWAY_IDLE) * 60 * 1000) ^ awayIdle) {
+		// Somebody using the web interface counts as being at the computer.
+		const auto webServer = web::WebServerManager::getInstance();
+		const auto webIdle = webServer ? webServer->getUserIdleMillis() : (std::numeric_limits<uint64_t>::max)();
+		if((::GetLastInputInfo(&info) && static_cast<int64_t>(::GetTickCount() - info.dwTime) > SETTING(AWAY_IDLE) * 60 * 1000 &&
+			webIdle > static_cast<uint64_t>(SETTING(AWAY_IDLE)) * 60 * 1000) ^ awayIdle)
+		{
 			awayIdle = !awayIdle;
 			awayIdle ? Util::incAway() : Util::decAway();
 		}

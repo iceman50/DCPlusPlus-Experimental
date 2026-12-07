@@ -55,11 +55,6 @@ int extensionGroup(const std::string& type) {
 	return 0;
 }
 
-std::string toLowerAscii(std::string s) {
-	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-	return s;
-}
-
 bool isTTH(const std::string& s) {
 	if(s.size() != 39) {
 		return false;
@@ -431,6 +426,10 @@ json ShareApi::refreshReply(bool queued) const {
 }
 
 int ShareApi::handleRefreshShare(ApiRequest& request) {
+	// This client has no incoming-only refresh and one kind of priority; the request is still checked.
+	JsonUtil::getOptionalFieldDefault<bool>("incoming", request.getRequestBody(), false);
+	JsonUtil::getEnumFieldDefault("priority_type", request.getRequestBody(), "normal", { "normal", "manual", "scheduled" });
+
 	return answerFromCore(request, [this, keep = request.getSession()]() -> json {
 		auto sm = ShareManager::getInstance();
 		if(!sm) {

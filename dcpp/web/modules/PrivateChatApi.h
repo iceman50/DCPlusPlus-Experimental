@@ -44,7 +44,8 @@ public:
 
 	void onChatUpdated(const std::set<std::string>& fields);
 	void onChatMessage(const ChatEntryPtr& message);
-	void onStatusMessage(const ChatEntryPtr& message);
+	void onStatusMessage(const ChatEntryPtr& message, const std::string& owner);
+	void onTextCommand(const json& command);
 
 private:
 	int handleUpdateChat(ApiRequest& request);
@@ -92,7 +93,8 @@ private:
 	void on(PrivateChatServiceListener::ChatRemoved, const PrivateChatEntry::Ptr& chat) noexcept override;
 	void on(PrivateChatServiceListener::ChatUpdated, const PrivateChatEntry::Ptr& chat, const std::set<std::string>& fields) noexcept override;
 	void on(PrivateChatServiceListener::ChatMessageAdded, const PrivateChatEntry::Ptr& chat, const ChatEntryPtr& message) noexcept override;
-	void on(PrivateChatServiceListener::StatusMessageAdded, const PrivateChatEntry::Ptr& chat, const ChatEntryPtr& message) noexcept override;
+	void on(PrivateChatServiceListener::StatusMessageAdded, const PrivateChatEntry::Ptr& chat, const ChatEntryPtr& message, const std::string& owner) noexcept override;
+	void on(PrivateChatServiceListener::ChatCommand, const PrivateChatEntry::Ptr& chat, const json& command) noexcept override;
 
 	AsyncStrand strand;
 	mutable std::mutex childMutex;

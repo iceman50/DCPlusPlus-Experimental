@@ -65,12 +65,16 @@ public:
 	typedef X<2> ChatUpdated;
 	typedef X<3> ChatMessageAdded;
 	typedef X<4> StatusMessageAdded;
+	/** A chat text starting with a slash was posted: the command (see chatCommandEvent), not sent. */
+	typedef X<5> ChatCommand;
 
 	virtual void on(ChatCreated, const PrivateChatEntry::Ptr&) noexcept { }
 	virtual void on(ChatRemoved, const PrivateChatEntry::Ptr&) noexcept { }
 	virtual void on(ChatUpdated, const PrivateChatEntry::Ptr&, const std::set<std::string>&) noexcept { }
 	virtual void on(ChatMessageAdded, const PrivateChatEntry::Ptr&, const ChatEntryPtr&) noexcept { }
-	virtual void on(StatusMessageAdded, const PrivateChatEntry::Ptr&, const ChatEntryPtr&) noexcept { }
+	/** The last argument is the owner: when set, only the session with that owner id is to get the message. */
+	virtual void on(StatusMessageAdded, const PrivateChatEntry::Ptr&, const ChatEntryPtr&, const std::string&) noexcept { }
+	virtual void on(ChatCommand, const PrivateChatEntry::Ptr&, const json&) noexcept { }
 };
 
 /**
@@ -100,8 +104,10 @@ public:
 
 	/** Send a message to the user of the chat, on the core thread. @throws std::runtime_error with the reason */
 	void sendMessage(const std::string& cid, const std::string& text, bool thirdPerson);
+	void postCommand(const PrivateChatEntry::Ptr& chat, const json& command) { fire(PrivateChatServiceListener::ChatCommand(), chat, command); }
+	/** @param owner for a message to one session only (not kept in the chat): its owner id (see chatOwnerId) */
 	ChatEntryPtr addStatus(const PrivateChatEntry::Ptr& chat, const std::string& text, LogMessage::Severity severity,
-		const std::string& type, const std::string& label);
+		const std::string& type, const std::string& label, const std::string& owner = std::string());
 
 private:
 	void on(HubServiceListener::PrivateMessage, const HubEntry::Ptr& hub, const ChatMessage& message) noexcept override;

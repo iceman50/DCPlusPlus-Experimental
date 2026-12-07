@@ -50,6 +50,8 @@
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/modules/CoreSettings.h>
+#include <dcpp/web/modules/SettingApi.h>
 #include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/Modules.h>
 #include <dcpp/web/server/WebEncoding.h>
@@ -601,6 +603,69 @@ TEST_F(webapi, settings_api) {
 	EXPECT_EQ(200, r.status);
 	r = http(c, "POST", "/api/v1/settings/set", json({ { "ping_interval", 5 } }).dump(), bearer(viewer));
 	EXPECT_EQ(403, r.status);
+}
+
+TEST_F(webapi, the_clients_own_settings_are_read_checked_and_changed_by_key) {
+	startServer();
+	WebClient c;
+	ASSERT_TRUE(c.open(port, false));
+	const auto admin = token();
+
+	// What changing them needs done afterwards is reported to the application.
+	std::atomic<unsigned> effects { 0 };
+	SettingApi::setCoreSettingsChanged([&](unsigned e) { effects |= e; });
+
+	auto r = http(c, "POST", "/api/v1/settings/definitions", json({ { "keys", { "upload_slots", "connection_mode_v4", "upload_speed", "min_segment_size", "away_message" } } }).dump(), bearer(admin));
+	ASSERT_EQ(200, r.status);
+	ASSERT_EQ(5u, r.body.size());
+	EXPECT_EQ("upload_slots", r.body[0]["key"]);
+	EXPECT_EQ("number", r.body[0]["type"]);
+	EXPECT_EQ(1, r.body[0]["min"]);
+	EXPECT_EQ(250, r.body[0]["max"]);
+	EXPECT_FALSE(r.body[0].contains("help"));
+	EXPECT_EQ(4u, r.body[1]["options"].size());
+	EXPECT_FALSE(r.body[2]["options"].empty());
+	// A setting that AirDC++ has and this client doesn't is there, and says so.
+	EXPECT_NE(string::npos, r.body[3]["help"].get<string>().find("no such setting"));
+	EXPECT_EQ("text", r.body[4]["type"]);
+	EXPECT_TRUE(r.body[4]["optional"].get<bool>());
+
+	r = http(c, "POST", "/api/v1/settings/set", json({ { "nick", "Tester" }, { "upload_slots", 7 }, { "show_joins", true }, { "min_segment_size", 4096 } }).dump(), bearer(admin));
+	EXPECT_EQ(204, r.status);
+	EXPECT_EQ("Tester", SETTING(NICK));
+	EXPECT_EQ(7, SETTING(SLOTS));
+	EXPECT_TRUE(SETTING(SHOW_JOINS));
+	EXPECT_EQ(0u, effects.load());
+
+	r = http(c, "POST", "/api/v1/settings/get", json({ { "keys", { "nick", "upload_slots", "show_joins", "min_segment_size" } } }).dump(), bearer(admin));
+	ASSERT_EQ(200, r.status);
+	EXPECT_EQ("Tester", r.body["nick"]);
+	EXPECT_EQ(7, r.body["upload_slots"]);
+	EXPECT_EQ(true, r.body["show_joins"]);
+	EXPECT_EQ(4096, r.body["min_segment_size"]);
+
+	// Limits, options and types are checked, and nothing changes when one value is wrong.
+	r = http(c, "POST", "/api/v1/settings/set", json({ { "nick", "Other" }, { "upload_slots", 0 } }).dump(), bearer(admin));
+	EXPECT_EQ(422, r.status);
+	EXPECT_EQ("upload_slots", r.body["field"]);
+	EXPECT_EQ("Tester", SETTING(NICK));
+	EXPECT_EQ(422, http(c, "POST", "/api/v1/settings/set", json({ { "connection_mode_v4", 99 } }).dump(), bearer(admin)).status);
+	EXPECT_EQ(422, http(c, "POST", "/api/v1/settings/set", json({ { "show_joins", "yes" } }).dump(), bearer(admin)).status);
+
+	// A change of the ports is for the connectivity to take up.
+	r = http(c, "POST", "/api/v1/settings/set", json({ { "tcp_port", 4321 } }).dump(), bearer(admin));
+	EXPECT_EQ(204, r.status);
+	EXPECT_EQ(4321, SETTING(TCP_PORT));
+	EXPECT_EQ(static_cast<unsigned>(CoreSettings::EFFECT_CONNECTIVITY), effects.load());
+
+	// Back to the defaults.
+	r = http(c, "POST", "/api/v1/settings/reset", json({ { "keys", { "nick", "upload_slots", "tcp_port" } } }).dump(), bearer(admin));
+	EXPECT_EQ(204, r.status);
+	EXPECT_EQ(SettingsManager::getInstance()->getDefault(SettingsManager::SLOTS), SETTING(SLOTS));
+	r = http(c, "POST", "/api/v1/settings/get_defaults", json({ { "keys", { "upload_slots" } } }).dump(), bearer(admin));
+	EXPECT_EQ(SettingsManager::getInstance()->getDefault(SettingsManager::SLOTS), r.body["upload_slots"]);
+
+	SettingApi::setCoreSettingsChanged(nullptr);
 }
 
 TEST_F(webapi, websocket_login_requests_and_events) {
@@ -1439,6 +1504,105 @@ TEST_F(webhubs, a_hub_a_window_owns_can_be_chatted_in_but_not_closed) {
 	ev = s.event("hub_removed");
 	ASSERT_FALSE(ev.is_null());
 	EXPECT_EQ(404, s.call("GET", path)["code"]);
+}
+
+TEST_F(webhubs, commands_are_events_replies_can_target_a_session_and_users_have_events) {
+	startServer();
+	WsClient s, t;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_TRUE(t.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	ASSERT_EQ(200, t.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	ASSERT_EQ(204, s.call("POST", "hubs/listeners/hub_created")["code"]);
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	auto ev = s.event("hub_created");
+	ASSERT_FALSE(ev.is_null());
+	const int id = ev["data"]["id"];
+	const string path = "hubs/" + std::to_string(id);
+	EXPECT_EQ(0, ev["data"]["share_profile"]["id"]);
+
+	for(auto name: { "hub_text_command", "hub_status", "hub_user_connected", "hub_user_updated", "hub_user_disconnected", "hub_updated" }) {
+		ASSERT_EQ(204, s.call("POST", path + "/listeners/" + name)["code"]);
+	}
+	ASSERT_EQ(204, t.call("POST", path + "/listeners/hub_status")["code"]);
+
+	// The user events carry the user, like the user list does.
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)$$1234567$");
+	auto connected = s.event("hub_user_connected");
+	ASSERT_FALSE(connected.is_null());
+	EXPECT_EQ(id, connected["id"]);
+	EXPECT_EQ("alice", connected["data"]["nick"]);
+	client->emulateCommand("$MyINFO $ALL alice other description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)$$1234567$");
+	auto changed = s.event("hub_user_updated");
+	ASSERT_FALSE(changed.is_null());
+	EXPECT_EQ("other description", changed["data"]["description"]);
+	client->emulateCommand("$Quit alice");
+	auto gone = s.event("hub_user_disconnected");
+	ASSERT_FALSE(gone.is_null());
+	EXPECT_EQ("alice", gone["data"]["nick"]);
+
+	// Text that starts with a slash is a command: the listeners get it, the hub doesn't (so a hub that
+	// isn't connected is no problem either).
+	auto sent = s.call("POST", path + "/chat_message", { { "text", "/greet \"big world\" x" } });
+	EXPECT_EQ(204, sent["code"]);
+	auto command = s.event("hub_text_command");
+	ASSERT_FALSE(command.is_null());
+	EXPECT_EQ(id, command["id"]);
+	EXPECT_EQ("greet", command["data"]["command"]);
+	ASSERT_EQ(2u, command["data"]["args"].size());
+	EXPECT_EQ("big world", command["data"]["args"][0]);
+	EXPECT_EQ("x", command["data"]["args"][1]);
+	EXPECT_NE(std::find(command["data"]["permissions"].begin(), command["data"]["permissions"].end(), "admin"), command["data"]["permissions"].end());
+	const string owner = command["data"]["owner"];
+	EXPECT_EQ(0u, owner.find("session:"));
+	// A lone slash says nothing; ordinary text still needs a connected hub.
+	EXPECT_EQ(204, s.call("POST", path + "/chat_message", { { "text", "/" } })["code"]);
+	EXPECT_EQ(500, s.call("POST", path + "/chat_message", { { "text", "hi" } })["code"]);
+	auto all = s.call("POST", "hubs/chat_message", { { "text", "/greet" }, { "hub_urls", { "dchub://127.0.0.1:1" } } });
+	ASSERT_EQ(200, all["code"]);
+	EXPECT_EQ(0, all["data"]["sent"]);
+
+	// An answer to a command goes to the session that asked, is labeled with the user that posted it, and isn't kept in the chat.
+	EXPECT_EQ(204, t.call("POST", path + "/status_message", { { "text", "for you" }, { "severity", "notify" }, { "owner", owner } })["code"]);
+	auto reply = s.event("hub_status");
+	ASSERT_FALSE(reply.is_null());
+	EXPECT_EQ("for you", reply["data"]["text"]);
+	EXPECT_EQ("admin", reply["data"]["label"]);
+	EXPECT_TRUE(t.event("hub_status", 300).is_null());
+	EXPECT_TRUE(s.call("GET", path + "/messages/50")["data"].empty());
+	// Without an owner everybody gets it, and it stays.
+	EXPECT_EQ(204, s.call("POST", path + "/status_message", { { "text", "to all" }, { "severity", "info" } })["code"]);
+	EXPECT_EQ("to all", t.event("hub_status")["data"]["text"]);
+	EXPECT_EQ(1u, s.call("GET", path + "/messages/50")["data"].size());
+
+	// A hub can be saved as a favorite once.
+	auto fav = s.call("POST", path + "/favorite");
+	ASSERT_EQ(200, fav["code"]);
+	EXPECT_EQ("dchub://127.0.0.1:1", fav["data"]["hub_url"]);
+	EXPECT_EQ(fav["data"]["id"], s.call("GET", path)["data"]["favorite_hub"]);
+	json favUpdate;
+	do {
+		favUpdate = s.event("hub_updated");
+	} while(!favUpdate.is_null() && !favUpdate["data"].contains("favorite_hub"));
+	ASSERT_FALSE(favUpdate.is_null());
+	EXPECT_EQ(fav["data"]["id"], favUpdate["data"]["favorite_hub"]);
+	EXPECT_EQ(400, s.call("POST", path + "/favorite")["code"]);
+	EXPECT_EQ(204, s.call("DELETE", "favorite_hubs/" + std::to_string(fav["data"]["id"].get<int>()))["code"]);
+	do {
+		favUpdate = s.event("hub_updated");
+	} while(!favUpdate.is_null() && !favUpdate["data"].contains("favorite_hub"));
+	ASSERT_FALSE(favUpdate.is_null());
+	EXPECT_TRUE(favUpdate["data"]["favorite_hub"].is_null());
+
+	// A client that says its user is active counts against the automatic away of an idle computer.
+	EXPECT_GT(manager().getUserIdleMillis(), 60ull * 60 * 1000);
+	EXPECT_EQ(204, s.call("POST", "sessions/activity", { { "user_active", false } })["code"]);
+	EXPECT_GT(manager().getUserIdleMillis(), 60ull * 60 * 1000);
+	EXPECT_EQ(204, s.call("POST", "sessions/activity", { { "user_active", true } })["code"]);
+	EXPECT_LT(manager().getUserIdleMillis(), 60ull * 1000);
+
+	ClientManager::getInstance()->putClient(client);
 }
 
 TEST_F(webhubs, private_chats_start_with_a_message_and_can_be_opened_and_closed) {

@@ -23,6 +23,8 @@
 #include <dcpp/web/api/Session.h>
 #include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/EventApi.h>
+#include <dcpp/web/modules/FavoriteHubApi.h>
+#include <dcpp/web/modules/ShareProfileApi.h>
 
 #include <dcpp/util/Util.h>
 
@@ -92,9 +94,11 @@ HubSessionApi::HubSessionApi(HubApi* parent, const HubEntry::Ptr& hub) :
 	EntityModule(parent, hub->getId()), hub(hub),
 	userView("hub_user_view", this, HubUserUtils::propertyHandler, [hub] { return hub->getUsers(); }, 500)
 {
-	createSubscriptions({ "hub_updated", "hub_counts_updated", "hub_message", "hub_status" });
+	createSubscriptions({ "hub_updated", "hub_counts_updated", "hub_message", "hub_status", "hub_text_command",
+		"hub_user_connected", "hub_user_updated", "hub_user_disconnected" });
 
 	handler(Access::HUBS_EDIT, METHOD_PATCH, {}, &HubSessionApi::handleUpdateHub);
+	handler(Access::HUBS_EDIT, METHOD_POST, { Param::exact("favorite") }, &HubSessionApi::handleFavorite);
 	handler(Access::HUBS_EDIT, METHOD_POST, { Param::exact("reconnect") }, &HubSessionApi::handleReconnect);
 	handler(Access::HUBS_EDIT, METHOD_POST, { Param::exact("password") }, &HubSessionApi::handlePassword);
 	handler(Access::HUBS_EDIT, METHOD_POST, { Param::exact("redirect") }, &HubSessionApi::handleRedirect);
@@ -144,21 +148,36 @@ void HubSessionApi::onChatMessage(const ChatEntryPtr& message) {
 	sendMessageCounts();
 }
 
-void HubSessionApi::onStatusMessage(const ChatEntryPtr& message) {
+void HubSessionApi::onStatusMessage(const ChatEntryPtr& message, const std::string& owner) {
+	if(!owner.empty()) {
+		// An answer to one session (it isn't kept in the chat, so the counts stay).
+		if(owner == chatOwnerId(*session)) {
+			maybeSend("hub_status", [&] { return ChatCache::serialize(*message); });
+		}
+		return;
+	}
+
 	maybeSend("hub_status", [&] { return ChatCache::serialize(*message); });
 	sendMessageCounts();
 }
 
+void HubSessionApi::onTextCommand(const json& command) {
+	maybeSend("hub_text_command", [&] { return command; });
+}
+
 void HubSessionApi::onUserAdded(const HubUserPtr& user) {
 	userView.onItemAdded(user);
+	maybeSend("hub_user_connected", [&] { return Serializer::serializeItem(user, HubUserUtils::propertyHandler); });
 }
 
 void HubSessionApi::onUserUpdated(const HubUserPtr& user, const PropertyIdSet& changed) {
 	userView.onItemUpdated(user, changed);
+	maybeSend("hub_user_updated", [&] { return Serializer::serializeItem(user, HubUserUtils::propertyHandler); });
 }
 
 void HubSessionApi::onUserRemoved(const HubUserPtr& user) {
 	userView.onItemRemoved(user);
+	maybeSend("hub_user_disconnected", [&] { return Serializer::serializeItem(user, HubUserUtils::propertyHandler); });
 }
 
 void HubSessionApi::onUsersCleared() {
@@ -239,6 +258,25 @@ int HubSessionApi::handleRedirect(ApiRequest& request) {
 	});
 }
 
+int HubSessionApi::handleFavorite(ApiRequest& request) {
+	const auto s = hub->getSnapshot();
+	const auto url = hub->getUrl();
+
+	FavoriteHubUpdate update;
+	update.name = s.name.empty() ? url : s.name;
+	update.server = url;
+	update.description = s.description;
+
+	auto* server = session->getServer();
+	return answerFromCore(request, [server, url, update]() -> json {
+		auto& favorites = server->getFavoriteHubs();
+		if(favorites.findIdByUrl(url)) {
+			throw RequestException(status::bad_request, "This hub is already in the favorites");
+		}
+		return FavoriteHubApi::serialize(favorites.add(update));
+	});
+}
+
 int HubSessionApi::handleGetCounts(ApiRequest& request) {
 	request.setResponseBody(HubApi::serializeCounts(hub->getCounts()));
 	return status::ok;
@@ -290,6 +328,16 @@ int HubSessionApi::handlePostChatMessage(ApiRequest& request) {
 	HookService::throwIfRejected(server->getHooks().fire("hub_outgoing_message_hook",
 		static_cast<int>(server->getSettings().get(WebServerSettings::OUTGOING_CHAT_MESSAGE_HOOK_TIMEOUT).num()),
 		{ { "text", text }, { "third_person", thirdPerson }, { "hub_url", hub->getUrl() }, { "session_id", id } }));
+
+	if(isChatCommand(text)) {
+		// A command isn't chat: the clients that listen get it, the hub doesn't.
+		auto command = chatCommandEvent(text, *session);
+		if(!command.is_null()) {
+			server->getHubService().postCommand(hub, command);
+		}
+		return status::no_content;
+	}
+
 	return answerFromCore(request, [server, id, text, thirdPerson]() -> json {
 		server->getHubService().sendMessage(id, text, thirdPerson);
 		return json();
@@ -301,8 +349,10 @@ int HubSessionApi::handlePostStatusMessage(ApiRequest& request) {
 	const auto text = JsonUtil::getField<std::string>("text", body, false);
 	const auto severity = EventApi::parseSeverity(JsonUtil::getField<std::string>("severity", body, false), "severity");
 	const auto type = JsonUtil::getEnumFieldDefault("type", body, "system", statusTypes);
+	const auto owner = JsonUtil::getOptionalFieldDefault<std::string>("owner", body, std::string());
 
-	session->getServer()->getHubService().addStatus(hub, text, severity, type, std::string());
+	// The label tells who posted it.
+	session->getServer()->getHubService().addStatus(hub, text, severity, type, session->getUser()->getUserName(), owner);
 	return status::no_content;
 }
 
@@ -345,7 +395,8 @@ int HubSessionApi::handleGetHighlight(ApiRequest& request) {
 
 HubApi::HubApi(Session* s) : HookApiModule(s, Access::HUBS_VIEW, Access::HUBS_EDIT), strand(*this) {
 	createHook("hub_outgoing_message_hook");
-	createSubscriptions({ "hub_created", "hub_removed", "hub_updated", "hub_counts_updated", "hub_message", "hub_status" });
+	createSubscriptions({ "hub_created", "hub_removed", "hub_updated", "hub_counts_updated", "hub_message", "hub_status",
+		"hub_text_command", "hub_user_connected", "hub_user_updated", "hub_user_disconnected" });
 
 	handler(Access::HUBS_VIEW, METHOD_GET, {}, &HubApi::handleGetHubs);
 	handler(Access::HUBS_EDIT, METHOD_POST, {}, &HubApi::handleConnect);
@@ -422,7 +473,8 @@ json HubApi::serializeHub(const HubEntry::Ptr& hub) {
 		{ "favorite_hub", favoriteId ? json(favoriteId) : json() },
 		{ "message_counts", hub->getChat().serializeCounts() },
 		{ "encryption", s.secure ? json({ { "str", s.tlsInfo }, { "trusted", s.trusted } }) : json() },
-		{ "settings", serializeSettings(s) }
+		{ "settings", serializeSettings(s) },
+		{ "share_profile", ShareProfileApi::serializeProfileSimple() }
 	};
 }
 
@@ -586,6 +638,17 @@ int HubApi::handlePostChatMessage(ApiRequest& request) {
 		HookService::throwIfRejected(server->getHooks().fire("hub_outgoing_message_hook",
 			static_cast<int>(server->getSettings().get(WebServerSettings::OUTGOING_CHAT_MESSAGE_HOOK_TIMEOUT).num()),
 			{ { "text", text }, { "third_person", thirdPerson }, { "hub_url", h->getUrl() }, { "session_id", h->getId() } }));
+
+		if(isChatCommand(text)) {
+			auto command = chatCommandEvent(text, *session);
+			if(!command.is_null()) {
+				// Nobody to answer to by name: the module-level call has no owner.
+				command["owner"] = std::string();
+				getService().postCommand(h, command);
+			}
+			continue;
+		}
+
 		ids.push_back(h->getId());
 	}
 
@@ -611,9 +674,11 @@ int HubApi::handlePostStatusMessage(ApiRequest& request) {
 	const auto severity = EventApi::parseSeverity(JsonUtil::getField<std::string>("severity", body, false), "severity");
 	const auto type = JsonUtil::getEnumFieldDefault("type", body, "system", statusTypes);
 
+	const auto owner = JsonUtil::getOptionalFieldDefault<std::string>("owner", body, std::string());
+
 	int sent = 0;
 	for(const auto& h: hubsFromUrls(getService(), body, false)) {
-		getService().addStatus(h, text, severity, type, std::string());
+		getService().addStatus(h, text, severity, type, session->getUser()->getUserName(), owner);
 		sent++;
 	}
 
@@ -718,8 +783,12 @@ void HubApi::on(HubServiceListener::ChatMessageAdded, const HubEntry::Ptr& hub, 
 	postToChild(hub, [message](HubSessionApi& c) { c.onChatMessage(message); });
 }
 
-void HubApi::on(HubServiceListener::StatusMessageAdded, const HubEntry::Ptr& hub, const ChatEntryPtr& message) noexcept {
-	postToChild(hub, [message](HubSessionApi& c) { c.onStatusMessage(message); });
+void HubApi::on(HubServiceListener::StatusMessageAdded, const HubEntry::Ptr& hub, const ChatEntryPtr& message, const std::string& owner) noexcept {
+	postToChild(hub, [message, owner](HubSessionApi& c) { c.onStatusMessage(message, owner); });
+}
+
+void HubApi::on(HubServiceListener::ChatCommand, const HubEntry::Ptr& hub, const json& command) noexcept {
+	postToChild(hub, [command](HubSessionApi& c) { c.onTextCommand(command); });
 }
 
 void HubApi::on(HubServiceListener::UserAdded, const HubEntry::Ptr& hub, const HubUserPtr& user) noexcept {

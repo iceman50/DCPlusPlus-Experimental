@@ -62,6 +62,8 @@ std::string stripPrefix(const std::string& nick) {
 UserApi::UserApi(Session* s) : SubscribableApiModule(s, Access::ANY) {
 	createSubscriptions({ "user_connected", "user_updated", "user_disconnected", "ignored_user_added", "ignored_user_removed" });
 
+	// The older form of the same call.
+	handler(Access::ANY, METHOD_GET, { Param::exact("user"), Param::base32("cid_param") }, &UserApi::handleGetUser);
 	handler(Access::ANY, METHOD_GET, { Param::base32("cid_param") }, &UserApi::handleGetUser);
 	handler(Access::ANY, METHOD_POST, { Param::exact("search_nicks") }, &UserApi::handleSearchNicks);
 	handler(Access::ANY, METHOD_POST, { Param::exact("search_hinted_user") }, &UserApi::handleSearchHintedUser);

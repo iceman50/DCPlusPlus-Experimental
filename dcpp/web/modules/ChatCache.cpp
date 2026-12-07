@@ -19,6 +19,8 @@
 #include <dcpp/web/modules/ChatCache.h>
 
 #include <dcpp/web/modules/EventApi.h>
+#include <dcpp/web/api/Session.h>
+#include <dcpp/web/api/WebUser.h>
 
 #include <algorithm>
 #include <cstring>
@@ -146,6 +148,51 @@ ChatEntryPtr ChatCache::add(ChatEntryPtr entry) {
 	return entry;
 }
 
+std::string chatOwnerId(const Session& session) {
+	if(!session.getSocket()) {
+		return std::string();
+	}
+	return "session:" + std::to_string(session.getId());
+}
+
+json chatCommandEvent(const std::string& text, const Session& session) {
+	// Words split at spaces; a word in double quotes keeps its spaces.
+	std::vector<std::string> tokens;
+	std::string current;
+	bool quoted = false, any = false;
+	for(const char c: text) {
+		if(c == '"') {
+			quoted = !quoted;
+			any = true;
+		} else if(c == ' ' && !quoted) {
+			if(any) {
+				tokens.push_back(current);
+				current.clear();
+				any = false;
+			}
+		} else {
+			current += c;
+			any = true;
+		}
+	}
+	if(any) {
+		tokens.push_back(current);
+	}
+
+	if(tokens.empty() || tokens.front().size() < 2) {
+		return nullptr;
+	}
+
+	const auto command = tokens.front().substr(1);
+	tokens.erase(tokens.begin());
+	return {
+		{ "command", command },
+		{ "args", tokens },
+		{ "permissions", WebUser::permissionsToStringList(session.getUser()->getPermissions()) },
+		{ "owner", chatOwnerId(session) }
+	};
+}
+
 ChatEntryPtr ChatCache::addChat(const std::string& text, const json& from, const json& to, const json& replyTo,
 	bool thirdPerson, bool fromUser, time_t time, const std::string& myNick, bool read)
 {
@@ -168,7 +215,7 @@ ChatEntryPtr ChatCache::addChat(const std::string& text, const json& from, const
 }
 
 ChatEntryPtr ChatCache::addStatus(const std::string& text, LogMessage::Severity severity, const std::string& type,
-	const std::string& label, time_t time)
+	const std::string& label, time_t time, bool store)
 {
 	auto e = std::make_shared<ChatEntry>();
 	e->id = messageIdCounter++;
@@ -179,7 +226,7 @@ ChatEntryPtr ChatCache::addStatus(const std::string& text, LogMessage::Severity 
 	e->severity = severity;
 	e->statusType = type;
 	e->label = label;
-	return add(e);
+	return store ? add(e) : e;
 }
 
 std::vector<ChatEntryPtr> ChatCache::getLast(size_t count) const {

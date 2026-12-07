@@ -42,6 +42,7 @@
 #include <dcpp/web/server/WebTls.h>
 
 #include <atomic>
+#include <limits>
 #include <functional>
 #include <map>
 #include <memory>
@@ -136,6 +137,17 @@ public:
 
 	/** Remove expired sessions and refresh tokens, close sockets that never logged in, save what changed. */
 	void runMaintenance(uint64_t tick, time_t now);
+
+	/**
+	 * A client says its user is at the keyboard (sessions/activity with user_active): that counts against the
+	 * automatic away of an idle computer, the way pressing a key on this one does.
+	 */
+	void noteUserActivity() noexcept { lastUserActivity = GET_TICK(); }
+	/** How long since a client last said its user was active; a large number when none did. */
+	uint64_t getUserIdleMillis() const noexcept {
+		const auto last = lastUserActivity.load();
+		return last == 0 ? (std::numeric_limits<uint64_t>::max)() : GET_TICK() - last;
+	}
 
 	/** Called by the application when the whole client should exit (system/shutdown). */
 	void setShutdownF(std::function<void ()> f) {
@@ -236,6 +248,7 @@ private:
 	std::function<void ()> shutdownF;
 	CoreExecutor coreExecutor;
 
+	std::atomic<uint64_t> lastUserActivity { 0 };
 	mutable std::mutex mutex;
 	std::map<std::string, ModuleFactory> factories;
 	std::map<uint64_t, std::shared_ptr<WebSocketConnection>> sockets;

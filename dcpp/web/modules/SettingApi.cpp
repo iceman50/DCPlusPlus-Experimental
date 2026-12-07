@@ -19,27 +19,39 @@
 #include <dcpp/web/modules/SettingApi.h>
 
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/api/CoreCall.h>
 #include <dcpp/web/api/SettingUtils.h>
 #include <dcpp/web/api/WebUser.h>
+#include <dcpp/web/modules/CoreSettings.h>
+
+#include <algorithm>
 
 namespace dcpp {
 namespace web {
 
 namespace {
 
-std::mutex finderMutex;
-SettingApi::CoreSettingFinder coreFinder;
+std::mutex changedMutex;
 SettingApi::CoreSettingsChanged coreChanged;
 
+void notifyCoreChanged(unsigned effects) {
+	SettingApi::CoreSettingsChanged f;
+	{
+		std::lock_guard<std::mutex> l(changedMutex);
+		f = coreChanged;
+	}
+
+	if(f) {
+		f(effects);
+	}
 }
 
-void SettingApi::setCoreSettingFinder(CoreSettingFinder f) {
-	std::lock_guard<std::mutex> l(finderMutex);
-	coreFinder = std::move(f);
+typedef std::vector<std::pair<ApiSettingItem*, json>> Changes;
+
 }
 
 void SettingApi::setCoreSettingsChanged(CoreSettingsChanged f) {
-	std::lock_guard<std::mutex> l(finderMutex);
+	std::lock_guard<std::mutex> l(changedMutex);
 	coreChanged = std::move(f);
 }
 
@@ -53,16 +65,8 @@ SettingApi::SettingApi(Session* s) : ApiModule(s) {
 }
 
 ApiSettingItem* SettingApi::findItem(const std::string& key) {
-	CoreSettingFinder finder;
-	{
-		std::lock_guard<std::mutex> l(finderMutex);
-		finder = coreFinder;
-	}
-
-	if(finder) {
-		if(auto* item = finder(key)) {
-			return item;
-		}
+	if(auto* item = CoreSettings::find(key)) {
+		return item;
 	}
 
 	return session->getServer()->getSettings().find(key);
@@ -81,22 +85,71 @@ std::vector<ApiSettingItem*> SettingApi::parseKeys(const json& body) {
 	return ret;
 }
 
-int SettingApi::handleGetDefinitions(ApiRequest& request) {
-	auto ret = json::array();
-	for(auto* item: parseKeys(request.getRequestBody())) {
-		ret.push_back(SettingUtils::serializeDefinition(*item));
+namespace {
+
+/** Everything is checked before anything is changed. */
+Changes parseChanges(const json& body, const std::function<ApiSettingItem* (const std::string&)>& find) {
+	if(!body.is_object()) {
+		JsonUtil::throwError("settings", JsonException::ERROR_INVALID, "The request must be an object of keys and values");
 	}
-	request.setResponseBody(ret);
+
+	Changes changes;
+	for(const auto& e: body.items()) {
+		auto* item = find(e.key());
+		if(!item) {
+			JsonUtil::throwError(e.key(), JsonException::ERROR_INVALID, "Setting not found");
+		}
+		changes.emplace_back(item, SettingUtils::validateValue(e.value(), *item));
+	}
+	return changes;
+}
+
+std::vector<ApiSettingItem*> itemsOf(const Changes& changes) {
+	std::vector<ApiSettingItem*> ret;
+	for(const auto& c: changes) {
+		ret.push_back(c.first);
+	}
+	return ret;
+}
+
+}
+
+int SettingApi::run(ApiRequest& request, const std::vector<ApiSettingItem*>& items, std::function<json ()> work) {
+	const bool core = std::any_of(items.begin(), items.end(), [](const ApiSettingItem* i) { return CoreSettings::isCore(*i); });
+	if(core) {
+		// The client's settings are used by the part of the client that runs on the core thread.
+		return answerFromCore(request, std::move(work));
+	}
+
+	auto result = work();
+	if(result.is_null()) {
+		return status::no_content;
+	}
+
+	request.setResponseBody(result);
 	return status::ok;
 }
 
+int SettingApi::handleGetDefinitions(ApiRequest& request) {
+	const auto items = parseKeys(request.getRequestBody());
+	return run(request, items, [items]() -> json {
+		auto ret = json::array();
+		for(auto* item: items) {
+			ret.push_back(SettingUtils::serializeDefinition(*item));
+		}
+		return ret;
+	});
+}
+
 int SettingApi::handleGetDefaults(ApiRequest& request) {
-	auto ret = json::object();
-	for(auto* item: parseKeys(request.getRequestBody())) {
-		ret[item->name] = item->getDefaultValue();
-	}
-	request.setResponseBody(ret);
-	return status::ok;
+	const auto items = parseKeys(request.getRequestBody());
+	return run(request, items, [items]() -> json {
+		auto ret = json::object();
+		for(auto* item: items) {
+			ret[item->name] = item->getDefaultValue();
+		}
+		return ret;
+	});
 }
 
 int SettingApi::handleGetValues(ApiRequest& request) {
@@ -107,113 +160,91 @@ int SettingApi::handleGetValues(ApiRequest& request) {
 		mode = "force_auto";
 	}
 
-	auto ret = json::object();
-	for(auto* item: parseKeys(body)) {
-		if(mode != "force_manual" && item->usingAutoValue(mode == "force_auto")) {
-			ret[item->name] = item->getAutoValue();
-		} else {
-			ret[item->name] = item->getValue();
+	const auto items = parseKeys(body);
+	return run(request, items, [items, mode]() -> json {
+		auto ret = json::object();
+		for(auto* item: items) {
+			if(mode != "force_manual" && item->usingAutoValue(mode == "force_auto")) {
+				ret[item->name] = item->getAutoValue();
+			} else {
+				ret[item->name] = item->getValue();
+			}
 		}
-	}
-
-	request.setResponseBody(ret);
-	return status::ok;
+		return ret;
+	});
 }
 
 int SettingApi::handleSetValues(ApiRequest& request) {
-	const auto& body = request.getRequestBody();
-	if(!body.is_object()) {
-		JsonUtil::throwError("settings", JsonException::ERROR_INVALID, "The request must be an object of keys and values");
-	}
+	auto changes = parseChanges(request.getRequestBody(), [this](const std::string& k) { return findItem(k); });
+	const auto items = itemsOf(changes);
+	auto* server = session->getServer();
 
-	// Everything is checked before anything is changed.
-	std::vector<std::pair<ApiSettingItem*, json>> changes;
-	for(const auto& e: body.items()) {
-		auto* item = findItem(e.key());
-		if(!item) {
-			JsonUtil::throwError(e.key(), JsonException::ERROR_INVALID, "Setting not found");
+	return run(request, items, [server, changes = std::move(changes)]() -> json {
+		auto& settings = server->getSettings();
+		bool core = false;
+		unsigned effects = CoreSettings::EFFECT_NONE;
+		for(const auto& c: changes) {
+			if(settings.find(c.first->name) == c.first) {
+				settings.setValue(*c.first, c.second);
+			} else {
+				c.first->setValue(c.second);
+				effects |= CoreSettings::getEffect(*c.first);
+				core = true;
+			}
 		}
-		changes.emplace_back(item, SettingUtils::validateValue(e.value(), *item));
-	}
 
-	auto& settings = session->getServer()->getSettings();
-	bool core = false;
-	for(auto& c: changes) {
-		auto* webItem = settings.find(c.first->name);
-		if(webItem == c.first) {
-			settings.setValue(*c.first, c.second);
-		} else {
-			c.first->setValue(c.second);
-			core = true;
+		settings.save();
+		if(core) {
+			CoreSettings::save();
+			notifyCoreChanged(effects);
 		}
-	}
-
-	settings.save();
-
-	if(core) {
-		CoreSettingsChanged changed;
-		{
-			std::lock_guard<std::mutex> l(finderMutex);
-			changed = coreChanged;
-		}
-		if(changed) {
-			// Applying may take a while (reconnecting, restarting listeners); the request doesn't wait for it.
-			addAsyncTask(changed);
-		}
-	}
-
-	return status::no_content;
+		return json();
+	});
 }
 
 int SettingApi::handleResetValues(ApiRequest& request) {
-	auto& settings = session->getServer()->getSettings();
-	bool core = false;
-	for(auto* item: parseKeys(request.getRequestBody())) {
-		if(settings.find(item->name) == item) {
-			settings.unset(*item);
-		} else {
-			item->unset();
-			core = true;
-		}
-	}
+	const auto items = parseKeys(request.getRequestBody());
+	auto* server = session->getServer();
 
-	settings.save();
-
-	if(core) {
-		CoreSettingsChanged changed;
-		{
-			std::lock_guard<std::mutex> l(finderMutex);
-			changed = coreChanged;
+	return run(request, items, [server, items]() -> json {
+		auto& settings = server->getSettings();
+		bool core = false;
+		unsigned effects = CoreSettings::EFFECT_NONE;
+		for(auto* item: items) {
+			if(settings.find(item->name) == item) {
+				settings.unset(*item);
+			} else {
+				item->unset();
+				effects |= CoreSettings::getEffect(*item);
+				core = true;
+			}
 		}
-		if(changed) {
-			addAsyncTask(changed);
-		}
-	}
 
-	return status::no_content;
+		settings.save();
+		if(core) {
+			CoreSettings::save();
+			notifyCoreChanged(effects);
+		}
+		return json();
+	});
 }
 
 int SettingApi::handleSetDefaults(ApiRequest& request) {
-	const auto& body = request.getRequestBody();
-	if(!body.is_object()) {
-		JsonUtil::throwError("settings", JsonException::ERROR_INVALID, "The request must be an object of keys and values");
-	}
+	auto changes = parseChanges(request.getRequestBody(), [this](const std::string& k) { return findItem(k); });
+	const auto items = itemsOf(changes);
+	auto* server = session->getServer();
 
-	std::vector<std::pair<ApiSettingItem*, json>> changes;
-	for(const auto& e: body.items()) {
-		auto* item = findItem(e.key());
-		if(!item) {
-			JsonUtil::throwError(e.key(), JsonException::ERROR_INVALID, "Setting not found");
+	return run(request, items, [server, changes = std::move(changes)]() -> json {
+		auto& settings = server->getSettings();
+		for(const auto& c: changes) {
+			if(settings.find(c.first->name) == c.first) {
+				settings.setDefaultValue(*c.first, c.second);
+			} else {
+				c.first->setDefaultValue(c.second);
+			}
 		}
-		changes.emplace_back(item, SettingUtils::validateValue(e.value(), *item));
-	}
-
-	auto& settings = session->getServer()->getSettings();
-	for(auto& c: changes) {
-		settings.setDefaultValue(*c.first, c.second);
-	}
-
-	return status::no_content;
+		return json();
+	});
 }
 
 }

@@ -71,8 +71,11 @@ int SessionApi::failAuthenticatedRequest(ApiRequest& request) {
 	return status::precondition_failed;
 }
 
-int SessionApi::handleActivity(ApiRequest&) {
+int SessionApi::handleActivity(ApiRequest& request) {
 	// The call itself counts as activity; the session's expiry is reset by the router.
+	if(JsonUtil::getOptionalFieldDefault<bool>("user_active", request.getRequestBody(), false)) {
+		session->getServer()->noteUserActivity();
+	}
 	return status::no_content;
 }
 

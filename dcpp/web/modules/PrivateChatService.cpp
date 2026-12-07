@@ -150,10 +150,10 @@ void PrivateChatService::sendMessage(const std::string& cid, const std::string& 
 }
 
 ChatEntryPtr PrivateChatService::addStatus(const PrivateChatEntry::Ptr& chat, const std::string& text,
-	LogMessage::Severity severity, const std::string& type, const std::string& label)
+	LogMessage::Severity severity, const std::string& type, const std::string& label, const std::string& owner)
 {
-	auto e = chat->getChat().addStatus(text, severity, type, label, time(nullptr));
-	fire(PrivateChatServiceListener::StatusMessageAdded(), chat, e);
+	auto e = chat->getChat().addStatus(text, severity, type, label, time(nullptr), owner.empty());
+	fire(PrivateChatServiceListener::StatusMessageAdded(), chat, e, owner);
 	return e;
 }
 

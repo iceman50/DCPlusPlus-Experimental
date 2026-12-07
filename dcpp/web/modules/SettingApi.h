@@ -30,13 +30,11 @@ public:
 	explicit SettingApi(Session* session);
 
 	/**
-	 * Finds the client's own settings by their API key; set by the part of the API that knows how
-	 * they map onto the client's settings. Without it only the web server's settings exist.
+	 * Called, on the core thread, after the client's own settings were changed through the API and saved. The
+	 * argument has what needs doing about it (CoreSettings::Effect flags): this is where the application
+	 * applies what a settings window would.
 	 */
-	typedef std::function<ApiSettingItem* (const std::string&)> CoreSettingFinder;
-	static void setCoreSettingFinder(CoreSettingFinder f);
-	/** Called after the client's settings were changed through the API (to save and apply them). */
-	typedef std::function<void ()> CoreSettingsChanged;
+	typedef std::function<void (unsigned)> CoreSettingsChanged;
 	static void setCoreSettingsChanged(CoreSettingsChanged f);
 
 private:
@@ -46,6 +44,9 @@ private:
 	int handleResetValues(ApiRequest& request);
 	int handleGetDefaults(ApiRequest& request);
 	int handleSetDefaults(ApiRequest& request);
+
+	/** Run the work, on the core thread when it touches the client's settings: the response body or null for none. */
+	int run(ApiRequest& request, const std::vector<ApiSettingItem*>& items, std::function<json ()> work);
 
 	ApiSettingItem* findItem(const std::string& key);
 	std::vector<ApiSettingItem*> parseKeys(const json& body);

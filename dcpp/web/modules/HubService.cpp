@@ -26,6 +26,8 @@
 #include <dcpp/util/text/Text.h>
 #include <dcpp/web/WebServerManager.h>
 
+#include <algorithm>
+#include <set>
 #include <stdexcept>
 
 namespace dcpp {
@@ -346,17 +348,25 @@ void HubService::upsertUser(const HubEntry::Ptr& hub, const OnlineUser& user) {
 }
 
 ChatEntryPtr HubService::status(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity,
-	const std::string& type, const std::string& label)
+	const std::string& type, const std::string& label, const std::string& owner)
 {
-	auto e = hub->chat.addStatus(text, severity, type, label, time(nullptr));
-	fire(HubServiceListener::StatusMessageAdded(), hub, e);
+	auto e = hub->chat.addStatus(text, severity, type, label, time(nullptr), owner.empty());
+	fire(HubServiceListener::StatusMessageAdded(), hub, e, owner);
 	return e;
 }
 
+void HubService::favoriteChanged(const std::vector<std::string>& keys) {
+	for(const auto& hub: getHubs()) {
+		if(std::find(keys.begin(), keys.end(), Util::hubUrlKey(hub->getUrl())) != keys.end()) {
+			fire(HubServiceListener::HubUpdated(), hub, std::set<std::string>{ "favorite_hub" });
+		}
+	}
+}
+
 ChatEntryPtr HubService::addStatus(const HubEntry::Ptr& hub, const std::string& text, LogMessage::Severity severity,
-	const std::string& type, const std::string& label)
+	const std::string& type, const std::string& label, const std::string& owner)
 {
-	return status(hub, text, severity, type, label);
+	return status(hub, text, severity, type, label, owner);
 }
 
 std::string HubService::messageBody(const ChatMessage& m) {

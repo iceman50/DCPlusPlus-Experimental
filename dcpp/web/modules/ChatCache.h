@@ -73,6 +73,22 @@ public:
 
 typedef std::shared_ptr<ChatEntry> ChatEntryPtr;
 
+/** A message that starts with a slash is a command, not something to send. */
+inline bool isChatCommand(const std::string& text) noexcept { return !text.empty() && text.front() == '/'; }
+
+class Session;
+/**
+ * Who a chat message is meant for when it answers one session only (a reply to a text command):
+ * "session:<id>", or empty for a session that has no socket (the answer couldn't be delivered to it anyway).
+ */
+std::string chatOwnerId(const Session& session);
+
+/**
+ * What a client is told when a message is a command (its text starts with a slash) instead of being sent:
+ * { command, args, permissions, owner }. Null for a lone slash.
+ */
+json chatCommandEvent(const std::string& text, const Session& session);
+
 /**
  * The recent messages of one chat, with ids, read flags and counts. The newest messages stay;
  * the oldest are dropped when there are too many. Thread-safe.
@@ -89,8 +105,9 @@ public:
 	 */
 	ChatEntryPtr addChat(const std::string& text, const json& from, const json& to, const json& replyTo,
 		bool thirdPerson, bool fromUser, time_t time, const std::string& myNick, bool read);
+	/** @param store false for a message meant for one session only: it gets an id but isn't kept */
 	ChatEntryPtr addStatus(const std::string& text, LogMessage::Severity severity, const std::string& type,
-		const std::string& label, time_t time);
+		const std::string& label, time_t time, bool store = true);
 
 	/** The newest messages, oldest first. */
 	std::vector<ChatEntryPtr> getLast(size_t count) const;

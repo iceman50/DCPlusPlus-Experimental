@@ -416,7 +416,11 @@ hook, and the client then asks it before it sends a chat message or a private me
 download to the queue, and waits (a few seconds; the times are in <code>web-server.json</code>) for the program to
 allow it, change it or refuse it. A program that does not answer in time is skipped, and a note is written to
 the System Log. Hooks apply to what is done through the web API, not to what you do in DC++'s own windows.
-Programs can also add items to the context menus of the web interface (the <em>menus</em> module).</p>
+Programs can also add items to the context menus of the web interface (the <em>menus</em> module). The web
+interface's own Settings pages show and change this client's settings (nick, slots, ports, limits, logging and so
+on); where the interface has a setting that this client doesn't, the page shows it but the value isn't used by anything
+and is forgotten when the web server stops. A chat message that starts with a slash is a command: programs that listen
+for commands get it, and it isn't sent to the hub or the user.</p>
 
 <h2>Other: offline message outbox</h2>
 <dl style="margin-left: 40px;">
