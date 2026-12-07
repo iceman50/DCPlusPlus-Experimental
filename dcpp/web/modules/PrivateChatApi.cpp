@@ -114,6 +114,20 @@ int PrivateChatSessionApi::handleTyping(ApiRequest&) {
 	return status::no_content;
 }
 
+namespace {
+
+void fireOutgoingHook(WebServerManager& server, const UserPtr& user, const std::string& hubUrl, const std::string& text, bool thirdPerson) {
+	if(!server.getHooks().hasSubscribers("private_chat_outgoing_message_hook")) {
+		return;
+	}
+
+	HookService::throwIfRejected(server.getHooks().fire("private_chat_outgoing_message_hook",
+		static_cast<int>(server.getSettings().get(WebServerSettings::OUTGOING_CHAT_MESSAGE_HOOK_TIMEOUT).num()),
+		{ { "text", text }, { "third_person", thirdPerson }, { "echo", false }, { "user", UserUtils::serializeHintedUser(user, hubUrl) } }));
+}
+
+}
+
 int PrivateChatSessionApi::handlePostChatMessage(ApiRequest& request) {
 	const auto& body = request.getRequestBody();
 	const auto text = JsonUtil::getField<std::string>("text", body, false);
@@ -121,6 +135,7 @@ int PrivateChatSessionApi::handlePostChatMessage(ApiRequest& request) {
 
 	const auto id = chat->getId();
 	auto* server = session->getServer();
+	fireOutgoingHook(*server, chat->getUser(), chat->getHubUrl(), text, thirdPerson);
 	return answerFromCore(request, [server, id, text, thirdPerson]() -> json {
 		server->getPrivateChatService().sendMessage(id, text, thirdPerson);
 		return json();
@@ -174,7 +189,8 @@ int PrivateChatSessionApi::handleGetHighlight(ApiRequest& request) {
 
 // ---- PrivateChatApi ------------------------------------------------------------------------------
 
-PrivateChatApi::PrivateChatApi(Session* s) : SubscribableApiModule(s, Access::PRIVATE_CHAT_VIEW), strand(*this) {
+PrivateChatApi::PrivateChatApi(Session* s) : HookApiModule(s, Access::PRIVATE_CHAT_VIEW, Access::PRIVATE_CHAT_EDIT), strand(*this) {
+	createHook("private_chat_outgoing_message_hook");
 	createSubscriptions({ "private_chat_created", "private_chat_removed", "private_chat_updated", "private_chat_message", "private_chat_status" });
 
 	handler(Access::PRIVATE_CHAT_VIEW, METHOD_GET, {}, &PrivateChatApi::handleGetChats);
@@ -323,6 +339,7 @@ int PrivateChatApi::handlePostMessage(ApiRequest& request) {
 	const auto cid = input.user->getCID().toBase32();
 	const auto hubUrl = input.hubUrl;
 	auto* server = session->getServer();
+	fireOutgoingHook(*server, input.user, hubUrl, text, thirdPerson);
 	return answerFromCore(request, [server, cid, hubUrl, text, thirdPerson]() -> json {
 		server->getHubService().sendPrivateMessage(cid, hubUrl, text, thirdPerson);
 		return json();

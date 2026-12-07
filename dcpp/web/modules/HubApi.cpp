@@ -287,6 +287,9 @@ int HubSessionApi::handlePostChatMessage(ApiRequest& request) {
 
 	const auto id = hub->getId();
 	auto* server = session->getServer();
+	HookService::throwIfRejected(server->getHooks().fire("hub_outgoing_message_hook",
+		static_cast<int>(server->getSettings().get(WebServerSettings::OUTGOING_CHAT_MESSAGE_HOOK_TIMEOUT).num()),
+		{ { "text", text }, { "third_person", thirdPerson }, { "hub_url", hub->getUrl() }, { "session_id", id } }));
 	return answerFromCore(request, [server, id, text, thirdPerson]() -> json {
 		server->getHubService().sendMessage(id, text, thirdPerson);
 		return json();
@@ -340,7 +343,8 @@ int HubSessionApi::handleGetHighlight(ApiRequest& request) {
 
 // ---- HubApi --------------------------------------------------------------------------------------
 
-HubApi::HubApi(Session* s) : SubscribableApiModule(s, Access::HUBS_VIEW), strand(*this) {
+HubApi::HubApi(Session* s) : HookApiModule(s, Access::HUBS_VIEW, Access::HUBS_EDIT), strand(*this) {
+	createHook("hub_outgoing_message_hook");
 	createSubscriptions({ "hub_created", "hub_removed", "hub_updated", "hub_counts_updated", "hub_message", "hub_status" });
 
 	handler(Access::HUBS_VIEW, METHOD_GET, {}, &HubApi::handleGetHubs);
@@ -576,12 +580,16 @@ int HubApi::handlePostChatMessage(ApiRequest& request) {
 	const auto text = JsonUtil::getField<std::string>("text", body, false);
 	const auto thirdPerson = JsonUtil::getOptionalFieldDefault<bool>("third_person", body, false);
 
+	auto* server = session->getServer();
 	std::vector<uint32_t> ids;
 	for(const auto& h: hubsFromUrls(getService(), body, true)) {
+		HookService::throwIfRejected(server->getHooks().fire("hub_outgoing_message_hook",
+			static_cast<int>(server->getSettings().get(WebServerSettings::OUTGOING_CHAT_MESSAGE_HOOK_TIMEOUT).num()),
+			{ { "text", text }, { "third_person", thirdPerson }, { "hub_url", h->getUrl() }, { "session_id", h->getId() } }));
 		ids.push_back(h->getId());
 	}
 
-	auto* server = session->getServer();
+
 	return answerFromCore(request, [server, ids, text, thirdPerson]() -> json {
 		int sent = 0;
 		for(auto id: ids) {

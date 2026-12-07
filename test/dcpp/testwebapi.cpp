@@ -1133,13 +1133,21 @@ struct WsClient {
 	}
 
 	json call(const string& method, const string& path, const json& data = json()) {
+		return wait(send(method, path, data));
+	}
+
+	// Start a call without waiting for the answer (the server may wait for this very client to do something first).
+	int send(const string& method, const string& path, const json& data = json()) {
 		const int id = ++nextId;
 		json m = { { "method", method }, { "path", path }, { "callback_id", id } };
 		if(!data.is_null()) {
 			m["data"] = data;
 		}
 		c.writeFrame(ws::OP_TEXT, m.dump());
+		return id;
+	}
 
+	json wait(int id) {
 		for(;;) {
 			auto r = read();
 			if(r.is_null()) {
@@ -2851,4 +2859,259 @@ TEST_F(webhubs, filelists_are_opened_browsed_downloaded_from_and_closed) {
 	EXPECT_EQ(404, s.call("DELETE", path)["code"]);
 
 	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, hooks_let_a_subscriber_stop_or_change_what_a_client_does) {
+	startServer();
+	WsClient s, c;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_TRUE(c.open(port));
+	for(auto* w: { &s, &c }) {
+		ASSERT_EQ(200, w->call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	}
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	const string path = "hubs/" + std::to_string(client->getUniqueId());
+	ASSERT_TRUE(waitUntil([&] { return c.call("GET", path)["code"] == 200; }));
+
+	// Subscribing
+	const string hook = "hooks/hub_outgoing_message_hook";
+	EXPECT_EQ(404, s.call("GET", "hubs/hooks/no_such_hook")["code"]);
+	EXPECT_EQ(422, s.call("POST", "hubs/" + hook, { { "id", "x" } })["code"]);
+	ASSERT_EQ(204, s.call("POST", "hubs/" + hook, { { "id", "test", }, { "name", "Test hook" } })["code"]);
+	EXPECT_EQ(409, c.call("POST", "hubs/" + hook, { { "id", "test" }, { "name", "Copy" } })["code"]);
+	auto listed = c.call("GET", "hubs/" + hook);
+	ASSERT_EQ(200, listed["code"]);
+	ASSERT_EQ(1u, listed["data"].size());
+	EXPECT_EQ("Test hook", listed["data"][0]["name"]);
+
+	// Resolving lets the message go on (it then fails, as the hub isn't connected).
+	int call = c.send("POST", path + "/chat_message", { { "text", "hello" }, { "third_person", true } });
+	auto ask = s.event("hub_outgoing_message_hook");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("hello", ask["data"]["text"]);
+	EXPECT_TRUE(ask["data"]["third_person"].get<bool>());
+	EXPECT_EQ("dchub://127.0.0.1:1", ask["data"]["hub_url"]);
+	const string answerPath = "hubs/" + hook + "/" + std::to_string(ask["completion_id"].get<int>());
+	EXPECT_EQ(204, s.call("POST", answerPath + "/resolve", json::object())["code"]);
+	auto reply = c.wait(call);
+	EXPECT_EQ(500, reply["code"]);
+	// An answer is taken once.
+	EXPECT_EQ(404, s.call("POST", answerPath + "/resolve", json::object())["code"]);
+	EXPECT_EQ(404, s.call("POST", "hubs/hooks/hub_outgoing_message_hook/999999/resolve", json::object())["code"]);
+
+	// Rejecting stops it, with the reason.
+	call = c.send("POST", path + "/chat_message", { { "text", "buy now" } });
+	ask = s.event("hub_outgoing_message_hook");
+	ASSERT_FALSE(ask.is_null());
+	const string rejectPath = "hubs/" + hook + "/" + std::to_string(ask["completion_id"].get<int>()) + "/reject";
+	EXPECT_EQ(422, s.call("POST", rejectPath, json::object())["code"]);
+	EXPECT_EQ(204, s.call("POST", rejectPath, { { "reject_id", "spam" }, { "message", "No spamming" } })["code"]);
+	reply = c.wait(call);
+	EXPECT_EQ(400, reply["code"]);
+	EXPECT_EQ("No spamming", reply["error"]["message"]);
+
+	// Another session can't answer for the subscriber.
+	call = c.send("POST", path + "/chat_message", { { "text", "again" } });
+	ask = s.event("hub_outgoing_message_hook");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ(404, c.call("POST", "hubs/" + hook + "/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve", json::object())["code"]);
+
+	// A subscriber that leaves while it is asked doesn't hold the call up.
+	EXPECT_EQ(204, s.call("DELETE", "hubs/" + hook)["code"]);
+	EXPECT_EQ(500, c.wait(call)["code"]);
+	EXPECT_EQ(404, s.call("DELETE", "hubs/" + hook)["code"]);
+	EXPECT_TRUE(c.call("GET", "hubs/" + hook)["data"].empty());
+
+	// Without subscribers nothing is asked.
+	EXPECT_EQ(500, c.call("POST", path + "/chat_message", { { "text", "hello" } })["code"]);
+
+	// A subscriber that doesn't answer in time is skipped (the timeout is two seconds).
+	ASSERT_EQ(204, s.call("POST", "hubs/" + hook, { { "id", "slow" }, { "name", "Slow hook" } })["code"]);
+	const auto started = std::chrono::steady_clock::now();
+	call = c.send("POST", path + "/chat_message", { { "text", "waiting" } });
+	ask = s.event("hub_outgoing_message_hook");
+	ASSERT_FALSE(ask.is_null());
+	reply = c.wait(call);
+	EXPECT_EQ(500, reply["code"]);
+	EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(1500));
+	EXPECT_EQ(404, s.call("POST", "hubs/" + hook + "/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve", json::object())["code"]);
+	EXPECT_EQ(204, s.call("DELETE", "hubs/" + hook)["code"]);
+
+	// Hooks of the queue: the subscriber may move the download and change its priority.
+	const auto dir = base / "hooked";
+	const auto moved = base / "moved";
+	std::filesystem::create_directories(dir);
+	std::filesystem::create_directories(moved);
+	ASSERT_EQ(204, s.call("POST", "queue/hooks/queue_add_bundle_hook", { { "id", "q" }, { "name", "Queue hook" } })["code"]);
+	call = c.send("POST", "queue/bundles/file", { { "target_directory", dir.u8string() }, { "target_name", "a.bin" }, { "size", 1000 }, { "tth", testTTH('C') } });
+	ask = s.event("queue_add_bundle_hook");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("a.bin", ask["data"]["bundle_data"]["name"]);
+	EXPECT_EQ("file", ask["data"]["bundle_data"]["type"]["id"]);
+	EXPECT_NE(string::npos, ask["data"]["target_directory"].get<string>().find("hooked"));
+	EXPECT_EQ(204, s.call("POST", "queue/hooks/queue_add_bundle_hook/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve",
+		{ { "target_directory", moved.u8string() }, { "priority", 5 } })["code"]);
+	reply = c.wait(call);
+	ASSERT_EQ(200, reply["code"]) << reply.dump();
+	auto files = c.call("GET", "queue/files/" + testTTH('C'));
+	ASSERT_EQ(200, files["code"]);
+	ASSERT_EQ(1u, files["data"].size());
+	EXPECT_NE(string::npos, files["data"][0]["target"].get<string>().find("moved"));
+	EXPECT_EQ(5, files["data"][0]["priority"]["id"]);
+
+	// Rejecting a bundle keeps it out of the queue.
+	call = c.send("POST", "queue/bundles/file", { { "target_directory", dir.u8string() }, { "target_name", "b.bin" }, { "size", 1000 }, { "tth", testTTH('D') } });
+	ask = s.event("queue_add_bundle_hook");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ(204, s.call("POST", "queue/hooks/queue_add_bundle_hook/" + std::to_string(ask["completion_id"].get<int>()) + "/reject",
+		{ { "reject_id", "no" }, { "message", "Not that one" } })["code"]);
+	EXPECT_EQ(400, c.wait(call)["code"]);
+	EXPECT_TRUE(c.call("GET", "queue/files/" + testTTH('D'))["data"].empty());
+
+	// Directory bundles ask about every file too.
+	ASSERT_EQ(204, s.call("POST", "queue/hooks/queue_add_bundle_file_hook", { { "id", "f" }, { "name", "File hook" } })["code"]);
+	call = c.send("POST", "queue/bundles/directory", { { "target_directory", dir.u8string() }, { "target_name", "dirbundle" },
+		{ "files", { { { "name", "x/one.bin" }, { "size", 10 }, { "tth", testTTH('E') } } } } });
+	ask = s.event("queue_add_bundle_hook");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("directory", ask["data"]["bundle_data"]["type"]["id"]);
+	EXPECT_EQ(204, s.call("POST", "queue/hooks/queue_add_bundle_hook/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve", json::object())["code"]);
+	ask = s.event("queue_add_bundle_file_hook");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("x/one.bin", ask["data"]["file_data"]["name"]);
+	EXPECT_EQ(testTTH('E'), ask["data"]["file_data"]["tth"]);
+	EXPECT_EQ(204, s.call("POST", "queue/hooks/queue_add_bundle_file_hook/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve", { { "priority", 2 } })["code"]);
+	reply = c.wait(call);
+	ASSERT_EQ(200, reply["code"]) << reply.dump();
+	files = c.call("GET", "queue/files/" + testTTH('E'));
+	ASSERT_EQ(1u, files["data"].size());
+	EXPECT_EQ(2, files["data"][0]["priority"]["id"]);
+
+	// Private chat messages have a hook of their own.
+	ASSERT_EQ(204, s.call("POST", "private_chat/hooks/private_chat_outgoing_message_hook", { { "id", "p" }, { "name", "PM hook" } })["code"]);
+	EXPECT_EQ(404, s.call("POST", "private_chat/hooks/hub_outgoing_message_hook", { { "id", "p" }, { "name", "PM hook" } })["code"]);
+
+	// Menus: the client lists the items of a menu (asking the subscribers) and tells which one was chosen.
+	ASSERT_EQ(204, s.call("POST", "menus/hooks/transfers_list_menuitems", { { "id", "ext-menu" }, { "name", "Menu extension" } })["code"]);
+	ASSERT_EQ(204, s.call("POST", "menus/listeners/transfers_menuitem_selected")["code"]);
+	call = c.send("POST", "menus/transfers/list_grouped", { { "supports", { "urls" } } });
+	ask = s.event("transfers_list_menuitems");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ("urls", ask["data"]["supports"][0]);
+	EXPECT_TRUE(ask["data"]["permissions"].is_array());
+	const string menuAnswer = "menus/hooks/transfers_list_menuitems/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve";
+	EXPECT_EQ(204, s.call("POST", menuAnswer, { { "menuitems", { { { "id", "open" }, { "title", "Open" }, { "children", { { { "id", "sub" }, { "title", "Sub" } } } } } } } })["code"]);
+	reply = c.wait(call);
+	ASSERT_EQ(200, reply["code"]) << reply.dump();
+	ASSERT_EQ(1u, reply["data"].size());
+	EXPECT_EQ("ext-menu", reply["data"][0]["id"]);
+	EXPECT_EQ("Menu extension", reply["data"][0]["title"]);
+	EXPECT_EQ("open", reply["data"][0]["items"][0]["id"]);
+	EXPECT_EQ("ext-menu", reply["data"][0]["items"][0]["hook_id"]);
+	EXPECT_EQ("sub", reply["data"][0]["items"][0]["children"][0]["id"]);
+
+	// An answer that isn't a menu is left out.
+	call = c.send("POST", "menus/transfers/list_grouped", json::object());
+	ask = s.event("transfers_list_menuitems");
+	ASSERT_FALSE(ask.is_null());
+	EXPECT_EQ(204, s.call("POST", "menus/hooks/transfers_list_menuitems/" + std::to_string(ask["completion_id"].get<int>()) + "/resolve", { { "menuitems", { { { "title", "No id" } } } } })["code"]);
+	reply = c.wait(call);
+	ASSERT_EQ(200, reply["code"]);
+	EXPECT_TRUE(reply["data"].empty());
+
+	// Menus about items need the items.
+	EXPECT_EQ(422, c.call("POST", "menus/queue_file/list_grouped", json::object())["code"]);
+	EXPECT_EQ(422, c.call("POST", "menus/hub_user/list_grouped", { { "selected_ids", { 1 } } })["code"]);
+	EXPECT_EQ(204, c.call("POST", "menus/queue_file/select", { { "hook_id", "ext-menu" }, { "menuitem_id", "open" }, { "selected_ids", { 1, 2 } } })["code"]);
+	EXPECT_EQ(422, c.call("POST", "menus/transfers/select", { { "menuitem_id", "open" } })["code"]);
+
+	// The extension hears which item was chosen.
+	EXPECT_EQ(204, c.call("POST", "menus/transfers/select", { { "hook_id", "ext-menu" }, { "menuitem_id", "open" }, { "form_value", { { "k", "v" } } } })["code"]);
+	auto chosen = s.event("transfers_menuitem_selected");
+	ASSERT_FALSE(chosen.is_null());
+	EXPECT_EQ("ext-menu", chosen["data"]["hook_id"]);
+	EXPECT_EQ("open", chosen["data"]["menuitem_id"]);
+	EXPECT_EQ("transfers", chosen["data"]["menu_id"]);
+	EXPECT_EQ("v", chosen["data"]["form_values"]["k"]);
+
+	// No extensions here.
+	auto ext = c.call("GET", "extensions");
+	ASSERT_EQ(200, ext["code"]);
+	EXPECT_TRUE(ext["data"].empty());
+	EXPECT_EQ(501, c.call("POST", "extensions", json::object())["code"]);
+	EXPECT_EQ(404, c.call("GET", "extensions/airdcpp-nothing")["code"]);
+
+	// A socket that goes takes its subscriptions along.
+	s.c.sock.reset();
+	EXPECT_TRUE(waitUntil([&] { return c.call("GET", "queue/hooks/queue_add_bundle_hook")["data"].empty(); }));
+
+	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, stopping_the_server_does_not_wait_for_hooks) {
+	startServer();
+	WsClient s, c;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_TRUE(c.open(port));
+	for(auto* w: { &s, &c }) {
+		ASSERT_EQ(200, w->call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	}
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	const string path = "hubs/" + std::to_string(client->getUniqueId());
+	ASSERT_TRUE(waitUntil([&] { return c.call("GET", path)["code"] == 200; }));
+	// A long timeout: stopping must end the wait, not sit it out.
+	ASSERT_EQ(204, s.call("POST", "settings/set", { { "outgoing_chat_message_hook_timeout", 60 } })["code"]);
+	ASSERT_EQ(204, s.call("POST", "hubs/hooks/hub_outgoing_message_hook", { { "id", "test" }, { "name", "Test hook" } })["code"]);
+
+	c.send("POST", path + "/chat_message", { { "text", "hello" } });
+	ASSERT_FALSE(s.event("hub_outgoing_message_hook").is_null());
+
+	const auto started = std::chrono::steady_clock::now();
+	WebServerManager::getInstance()->stop();
+	EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
+
+	ClientManager::getInstance()->putClient(client);
+}
+
+TEST_F(webhubs, hook_and_menu_calls_survive_bad_input) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	const std::vector<json> bodies = {
+		json(), json::object(), json::array(), json(1), json("text"), json(true), json(nullptr),
+		{ { "id", 1 }, { "name", 2 } }, { { "id", json::array() }, { "name", json::object() } },
+		{ { "id", string(100000, 'x') }, { "name", string(100000, 'y') } },
+		{ { "selected_ids", "no" } }, { { "selected_ids", { json::object() } }, { "entity_id", json::array() } },
+		{ { "hook_id", 5 }, { "menuitem_id", 6 } }, { { "supports", 3 } }, { { "form_value", 3 } },
+		{ { "reject_id", 1 }, { "message", 2 } }, { { "menuitems", "x" } }, { { "menuitems", { 1, 2 } } },
+		{ { "target_directory", 3 }, { "priority", "high" } },
+	};
+
+	const std::vector<std::pair<string, string>> targets = {
+		{ "POST", "hubs/hooks/hub_outgoing_message_hook" }, { "DELETE", "hubs/hooks/hub_outgoing_message_hook" }, { "GET", "hubs/hooks/hub_outgoing_message_hook" },
+		{ "POST", "hubs/hooks/hub_outgoing_message_hook/1/resolve" }, { "POST", "hubs/hooks/hub_outgoing_message_hook/1/reject" },
+		{ "POST", "hubs/hooks/hub_outgoing_message_hook/99999999999999999999/resolve" },
+		{ "POST", "hubs/hooks/hub_outgoing_message_hook/-1/resolve" },
+		{ "POST", "queue/hooks/queue_add_bundle_hook" }, { "POST", "menus/hooks/hub_user_list_menuitems" },
+		{ "POST", "menus/hub_user/list_grouped" }, { "POST", "menus/hub_user/select" },
+		{ "POST", "menus/transfers/list_grouped" }, { "POST", "menus/transfers/select" },
+		{ "POST", "menus/queue_file/select" }, { "POST", "menus/private_chat_message_highlight/list_grouped" },
+		{ "POST", "menus/nothing/select" }, { "POST", "extensions" }, { "POST", "extensions/download" },
+	};
+
+	for(const auto& t: targets) {
+		for(const auto& b: bodies) {
+			const auto r = s.call(t.first, t.second, b);
+			ASSERT_FALSE(r.is_null()) << t.first << " " << t.second << " " << b.dump().substr(0, 80);
+			const int code = r["code"];
+			EXPECT_TRUE(code == 200 || code == 204 || (code >= 400 && code < 500) || code == 501) << t.first << " " << t.second << " " << b.dump().substr(0, 80) << " -> " << code;
+		}
+	}
+
+	// Still working afterwards.
+	EXPECT_EQ(200, s.call("GET", "extensions")["code"]);
 }

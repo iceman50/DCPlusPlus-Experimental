@@ -430,10 +430,12 @@ PropertyIdSet QueueBundleUtils::changedToProperties(int mask) {
 
 // ---- QueueApi ------------------------------------------------------------------------------------
 
-QueueApi::QueueApi(Session* s) : SubscribableApiModule(s, Access::QUEUE_VIEW), strand(*this),
+QueueApi::QueueApi(Session* s) : HookApiModule(s, Access::QUEUE_VIEW, Access::QUEUE_EDIT), strand(*this),
 	bundleView("queue_bundle_view", this, QueueBundleUtils::propertyHandler, [this] { return getService().getBundles(); }),
 	fileView("queue_file_view", this, QueueFileUtils::propertyHandler, [this] { return getService().getFiles(); })
 {
+	createHook("queue_add_bundle_hook");
+	createHook("queue_add_bundle_file_hook");
 	createSubscriptions({
 		"queue_bundle_added",
 		"queue_bundle_removed",
@@ -717,11 +719,75 @@ int QueueApi::handleShareBundle(ApiRequest& request) {
 	return status::precondition_failed;
 }
 
+namespace {
+
+/** What subscribers of queue_add_bundle_hook may change about a bundle that is about to be added. */
+void runBundleHook(const Session* session, const std::string& name, bool isFile, std::string& dir, int& priority) {
+	auto* server = session->getServer();
+	const auto outcome = server->getHooks().fire("queue_add_bundle_hook",
+		static_cast<int>(server->getSettings().get(WebServerSettings::QUEUE_ADD_BUNDLE_HOOK_TIMEOUT).num()),
+		{
+			{ "target_directory", dir },
+			{ "bundle_data", {
+				{ "name", name },
+				{ "time", static_cast<int64_t>(time(nullptr)) },
+				{ "priority", serializePriority(priority) },
+				{ "type", { { "id", isFile ? "file" : "directory" } } },
+			} },
+		});
+	HookService::throwIfRejected(outcome);
+
+	for(const auto& a: outcome.answers) {
+		if(!a.data.is_object()) {
+			continue;
+		}
+
+		if(a.data.contains("target_directory") && !a.data["target_directory"].is_null()) {
+			dir = readTargetDirectory(a.data, session);
+		}
+
+		const auto p = readPriority(a.data);
+		if(p >= 0) {
+			priority = p;
+		}
+	}
+}
+
+/** What subscribers of queue_add_bundle_file_hook may change about a file of a bundle: its priority. */
+void runBundleFileHook(const Session* session, const std::string& dir, const std::string& name, int64_t size, const TTHValue& tth, int& priority) {
+	auto* server = session->getServer();
+	auto apiName = name;
+	std::replace(apiName.begin(), apiName.end(), PATH_SEPARATOR, '/');
+	const auto outcome = server->getHooks().fire("queue_add_bundle_file_hook",
+		static_cast<int>(server->getSettings().get(WebServerSettings::QUEUE_ADD_BUNDLE_FILE_HOOK_TIMEOUT).num()),
+		{
+			{ "target_directory", dir },
+			{ "file_data", {
+				{ "name", apiName },
+				{ "size", size },
+				{ "tth", tth.toBase32() },
+				{ "priority", serializePriority(priority) },
+			} },
+		});
+	HookService::throwIfRejected(outcome);
+
+	for(const auto& a: outcome.answers) {
+		if(a.data.is_object()) {
+			const auto p = readPriority(a.data);
+			if(p >= 0) {
+				priority = p;
+			}
+		}
+	}
+}
+
+}
+
 int QueueApi::handleAddFileBundle(ApiRequest& request) {
 	const auto& body = request.getRequestBody();
-	const auto dir = readTargetDirectory(body, request.getSession().get());
+	auto dir = readTargetDirectory(body, request.getSession().get());
 	const auto name = readTargetName(body);
-	const auto priority = readPriority(body);
+	auto priority = readPriority(body);
 	const auto size = JsonUtil::getField<int64_t>("size", body, false);
 	if(size < 0) {
 		JsonUtil::throwError("size", JsonException::ERROR_INVALID, "Invalid size");
@@ -732,6 +798,8 @@ int QueueApi::handleAddFileBundle(ApiRequest& request) {
 	if(body.contains("user") && !body["user"].is_null()) {
 		source = UserUtils::readUser(body);
 	}
+
+	runBundleHook(request.getSession().get(), name, true, dir, priority);
 
 	const auto target = dir + name;
 	return answerFromCore(request, [this, keep = request.getSession(), target, size, tth, source, priority]() -> json {
@@ -766,9 +834,9 @@ int QueueApi::handleAddFileBundle(ApiRequest& request) {
 
 int QueueApi::handleAddDirectoryBundle(ApiRequest& request) {
 	const auto& body = request.getRequestBody();
-	const auto dir = readTargetDirectory(body, request.getSession().get());
+	auto dir = readTargetDirectory(body, request.getSession().get());
 	const auto name = readTargetName(body);
-	const auto priority = readPriority(body);
+	auto priority = readPriority(body);
 
 	UserUtils::UserInput source;
 	if(body.contains("user") && !body["user"].is_null()) {
@@ -782,7 +850,6 @@ int QueueApi::handleAddDirectoryBundle(ApiRequest& request) {
 		int priority;
 	};
 	std::vector<FileInfo> files;
-	const auto root = withSeparator(dir + name);
 	const auto& list = JsonUtil::rawField("files", body, true);
 	if(!list.is_array()) {
 		JsonUtil::throwError("files", JsonException::ERROR_INVALID, "Field must be an array");
@@ -799,7 +866,15 @@ int QueueApi::handleAddDirectoryBundle(ApiRequest& request) {
 			JsonUtil::throwError("files", JsonException::ERROR_INVALID, "Invalid size for " + fileName);
 		}
 
-		files.push_back({ root + fileName, size, readTTH(f), readPriority(f) });
+		files.push_back({ fileName, size, readTTH(f), readPriority(f) });
+	}
+
+	runBundleHook(request.getSession().get(), name, false, dir, priority);
+
+	const auto root = withSeparator(dir + name);
+	for(auto& f: files) {
+		runBundleFileHook(request.getSession().get(), root, f.target, f.size, f.tth, f.priority);
+		f.target = root + f.target;
 	}
 
 	return answerFromCore(request, [this, keep = request.getSession(), root, files, source, priority]() -> json {

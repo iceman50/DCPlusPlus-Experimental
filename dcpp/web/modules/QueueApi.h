@@ -19,6 +19,7 @@
 #define DCPLUSPLUS_DCPP_WEB_QUEUE_API_H
 
 #include <dcpp/web/api/AsyncStrand.h>
+#include <dcpp/web/api/HookApiModule.h>
 #include <dcpp/web/api/ListViewController.h>
 #include <dcpp/web/modules/QueueService.h>
 
@@ -90,7 +91,7 @@ public:
 };
 
 /** "queue": the downloads, as bundles (see QueueBundle) and files. */
-class QueueApi : public SubscribableApiModule, private QueueServiceListener {
+class QueueApi : public HookApiModule, private QueueServiceListener {
 public:
 	explicit QueueApi(Session* session);
 	~QueueApi() override;

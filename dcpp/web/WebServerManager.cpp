@@ -117,7 +117,7 @@ private:
 	WebServerManager& manager;
 };
 
-WebServerManager::WebServerManager() : userManager(this), hubService(this), favoriteHubs(this), privateChats(this), search(this), viewFiles(this), filelists(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
+WebServerManager::WebServerManager() : userManager(this), hubService(this), favoriteHubs(this), privateChats(this), search(this), viewFiles(this), filelists(this), hooks(this), timers([this](std::function<void ()> f) { return addAsyncTask(std::move(f)); }), server(*this),
 	watcher(new SessionWatcher(*this)) {
 	userManager.addListener(watcher.get());
 
@@ -324,6 +324,7 @@ bool WebServerManager::start() {
 	search.start();
 	viewFiles.start();
 	filelists.start();
+	hooks.start();
 	privateChats.start();
 	{
 		std::string where;
@@ -367,6 +368,7 @@ void WebServerManager::stop() {
 	log("Web server stopped", LogMessage::SEV_INFO);
 	eventLog.stop();
 	privateChats.stop();
+	hooks.stop();
 	filelists.stop();
 	viewFiles.stop();
 	search.stop();

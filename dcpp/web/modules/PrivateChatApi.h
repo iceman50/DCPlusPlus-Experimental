@@ -20,6 +20,7 @@
 
 #include <dcpp/web/api/AsyncStrand.h>
 #include <dcpp/web/api/EntityModule.h>
+#include <dcpp/web/api/HookApiModule.h>
 #include <dcpp/web/modules/PrivateChatService.h>
 
 #include <map>
@@ -63,7 +64,7 @@ private:
 };
 
 /** "private_chat": conversations with single users. */
-class PrivateChatApi : public SubscribableApiModule, private PrivateChatServiceListener {
+class PrivateChatApi : public HookApiModule, private PrivateChatServiceListener {
 public:
 	explicit PrivateChatApi(Session* session);
 	~PrivateChatApi() override;

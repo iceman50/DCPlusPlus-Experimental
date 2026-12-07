@@ -406,6 +406,17 @@ everything, including changing the other accounts: accounts with only some right
 (Settings, Web users). <b>Change password</b> ends the account's sessions. Passwords have at least 8 characters
 and are stored only as a salted, slow hash. The last administrator can't be removed.</dd>
 </dl>
+<p><b>What the web API covers.</b> Hubs and chat, private chats, users, favorite hubs, favorite folders, the
+queue, search, file lists, viewed files, share, hashing, transfers, connectivity, history, the event log, the
+settings of the server and the web accounts. A few things the AirDC++ API offers are not here, because this
+client has no such feature: running extensions (the list of extensions is always empty and none can be
+installed), more than one share profile, direct (CCPM) chat connections and the ignore list. Programs can take
+part in what the client does through <em>hooks</em>: a program that is connected over a WebSocket subscribes to a
+hook, and the client then asks it before it sends a chat message or a private message, or before it adds a
+download to the queue, and waits (a few seconds; the times are in <code>web-server.json</code>) for the program to
+allow it, change it or refuse it. A program that does not answer in time is skipped, and a note is written to
+the System Log. Hooks apply to what is done through the web API, not to what you do in DC++'s own windows.
+Programs can also add items to the context menus of the web interface (the <em>menus</em> module).</p>
 
 <h2>Other: offline message outbox</h2>
 <dl style="margin-left: 40px;">

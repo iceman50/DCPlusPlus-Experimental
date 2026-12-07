@@ -21,6 +21,7 @@
 #include <dcpp/web/WebServerManager.h>
 #include <dcpp/web/modules/ConnectivityApi.h>
 #include <dcpp/web/modules/EventApi.h>
+#include <dcpp/web/modules/ExtensionApi.h>
 #include <dcpp/web/modules/FavoriteDirectoryApi.h>
 #include <dcpp/web/modules/FilelistApi.h>
 #include <dcpp/web/modules/FilesystemApi.h>
@@ -28,6 +29,7 @@
 #include <dcpp/web/modules/FavoriteHubApi.h>
 #include <dcpp/web/modules/HistoryApi.h>
 #include <dcpp/web/modules/HubApi.h>
+#include <dcpp/web/modules/MenuApi.h>
 #include <dcpp/web/modules/PrivateChatApi.h>
 #include <dcpp/web/modules/QueueApi.h>
 #include <dcpp/web/modules/SearchApi.h>
@@ -57,6 +59,7 @@ void add(WebServerManager& manager, const char* name) {
 void registerModules(WebServerManager& manager) {
 	add<ConnectivityApi>(manager, "connectivity");
 	add<EventApi>(manager, "events");
+	add<ExtensionApi>(manager, "extensions");
 	add<FavoriteDirectoryApi>(manager, "favorite_directories");
 	add<FavoriteHubApi>(manager, "favorite_hubs");
 	add<FilelistApi>(manager, "filelists");
@@ -64,6 +67,7 @@ void registerModules(WebServerManager& manager) {
 	add<HashApi>(manager, "hash");
 	add<HistoryApi>(manager, "histories");
 	add<HubApi>(manager, "hubs");
+	add<MenuApi>(manager, "menus");
 	add<PrivateChatApi>(manager, "private_chat");
 	add<QueueApi>(manager, "queue");
 	add<SearchApi>(manager, "search");

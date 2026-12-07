@@ -20,6 +20,7 @@
 
 #include <dcpp/web/api/AsyncStrand.h>
 #include <dcpp/web/api/EntityModule.h>
+#include <dcpp/web/api/HookApiModule.h>
 #include <dcpp/web/api/ListViewController.h>
 #include <dcpp/web/modules/HubService.h>
 
@@ -80,7 +81,7 @@ private:
 };
 
 /** "hubs": the hubs the client is in or opens, and chat in them. */
-class HubApi : public SubscribableApiModule, private HubServiceListener {
+class HubApi : public HookApiModule, private HubServiceListener {
 public:
 	explicit HubApi(Session* session);
 	~HubApi() override;

@@ -31,7 +31,9 @@
 #include <dcpp/web/modules/PrivateChatService.h>
 #include <dcpp/web/modules/QueueService.h>
 #include <dcpp/web/modules/SearchService.h>
+#include <dcpp/web/api/HookService.h>
 #include <dcpp/web/modules/FilelistService.h>
+#include <dcpp/web/modules/MenuService.h>
 #include <dcpp/web/modules/ViewFileService.h>
 #include <dcpp/web/modules/TransferService.h>
 #include <dcpp/web/server/TaskPool.h>
@@ -107,6 +109,8 @@ public:
 	SearchService& getSearch() noexcept { return search; }
 	ViewFileService& getViewFiles() noexcept { return viewFiles; }
 	FilelistService& getFilelists() noexcept { return filelists; }
+	HookService& getHooks() noexcept { return hooks; }
+	MenuService& getMenus() noexcept { return menus; }
 	HubService& getHubService() noexcept { return hubService; }
 	PrivateChatService& getPrivateChatService() noexcept { return privateChats; }
 
@@ -214,6 +218,8 @@ private:
 	SearchService search;
 	ViewFileService viewFiles;
 	FilelistService filelists;
+	HookService hooks;
+	MenuService menus;
 	TaskPool pool;
 	TimerService timers;
 	WebServer server;
