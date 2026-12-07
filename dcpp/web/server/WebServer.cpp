@@ -485,6 +485,10 @@ void WebServer::Connection::serveWebSocket(string& pending, const HttpRequest& r
 
 			if(stopping() && !closing) {
 				socket->close(ws::CloseCode::GoingAway, "The server is shutting down");
+				// Without this the loop would come back here at once when bytes are still unwritten (the close frame
+				// is only taken when they are out), and never reach the wait below.
+				closing = true;
+				closeDeadline = nowMs() + limits.closeTimeoutMs;
 				continue;
 			}
 
@@ -503,6 +507,8 @@ void WebServer::Connection::serveWebSocket(string& pending, const HttpRequest& r
 				}
 			} else if(awaitingPong && now - pingSentAt > limits.pongTimeoutMs) {
 				socket->close(ws::CloseCode::InternalError, "PONG timed out");
+				closing = true;
+				closeDeadline = now + limits.closeTimeoutMs;
 				continue;
 			} else if(!awaitingPong && now - lastPing >= limits.pingIntervalMs) {
 				socket->queueRaw(ws::buildFrame(ws::OP_PING, string()));
