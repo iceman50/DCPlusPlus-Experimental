@@ -356,6 +356,7 @@ bool FavoriteManager::addFavoriteDir(const string& aDirectory, const string & aN
 	}
 	favoriteDirs.emplace_back(aDirectory, aName);
 	save();
+	fire(FavoriteManagerListener::FavoriteDirectoriesUpdated());
 	return true;
 }
 
@@ -369,6 +370,7 @@ bool FavoriteManager::removeFavoriteDir(const string& aName) {
 		if(Util::stricmp(j->first.c_str(), d.c_str()) == 0) {
 			favoriteDirs.erase(j);
 			save();
+			fire(FavoriteManagerListener::FavoriteDirectoriesUpdated());
 			return true;
 		}
 	}
@@ -381,6 +383,7 @@ bool FavoriteManager::renameFavoriteDir(const string& aName, const string& anoth
 		if(Util::stricmp(j.second.c_str(), aName.c_str()) == 0) {
 			j.second = anotherName;
 			save();
+			fire(FavoriteManagerListener::FavoriteDirectoriesUpdated());
 			return true;
 		}
 	}

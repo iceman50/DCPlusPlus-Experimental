@@ -21,6 +21,9 @@
 #include <dcpp/web/WebServerManager.h>
 #include <dcpp/web/modules/ConnectivityApi.h>
 #include <dcpp/web/modules/EventApi.h>
+#include <dcpp/web/modules/FavoriteDirectoryApi.h>
+#include <dcpp/web/modules/FilesystemApi.h>
+#include <dcpp/web/modules/HashApi.h>
 #include <dcpp/web/modules/FavoriteHubApi.h>
 #include <dcpp/web/modules/HistoryApi.h>
 #include <dcpp/web/modules/HubApi.h>
@@ -28,6 +31,7 @@
 #include <dcpp/web/modules/SessionApi.h>
 #include <dcpp/web/modules/SettingApi.h>
 #include <dcpp/web/modules/SystemApi.h>
+#include <dcpp/web/modules/TransferApi.h>
 #include <dcpp/web/modules/UserApi.h>
 #include <dcpp/web/modules/WebUserApi.h>
 
@@ -46,13 +50,17 @@ void add(WebServerManager& manager, const char* name) {
 void registerModules(WebServerManager& manager) {
 	add<ConnectivityApi>(manager, "connectivity");
 	add<EventApi>(manager, "events");
+	add<FavoriteDirectoryApi>(manager, "favorite_directories");
 	add<FavoriteHubApi>(manager, "favorite_hubs");
+	add<FilesystemApi>(manager, "filesystem");
+	add<HashApi>(manager, "hash");
 	add<HistoryApi>(manager, "histories");
 	add<HubApi>(manager, "hubs");
 	add<PrivateChatApi>(manager, "private_chat");
 	add<SessionApi>(manager, "sessions");
 	add<SettingApi>(manager, "settings");
 	add<SystemApi>(manager, "system");
+	add<TransferApi>(manager, "transfers");
 	add<UserApi>(manager, "users");
 	add<WebUserApi>(manager, "web_users");
 }

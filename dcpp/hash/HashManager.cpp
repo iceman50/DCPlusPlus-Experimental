@@ -453,7 +453,11 @@ void HashManager::compactHashStore() {
 }
 
 void HashManager::scheduleHashStoreMaintenance(function<bool ()> operation, HashStoreMaintenanceCallback callback) {
-	hashStoreMaintenance.schedule([operation = move(operation), callback = move(callback)] {
+	if(maintenanceJobs++ == 0) {
+		fire(HashManagerListener::MaintenanceStarted());
+	}
+
+	hashStoreMaintenance.schedule([this, operation = move(operation), callback = move(callback)] {
 		bool success = false;
 		string error;
 		try {
@@ -466,6 +470,9 @@ void HashManager::scheduleHashStoreMaintenance(function<bool ()> operation, Hash
 			error = _("Unknown hash database maintenance error");
 		}
 		if(callback) callback(success, error);
+		if(--maintenanceJobs == 0) {
+			fire(HashManagerListener::MaintenanceFinished());
+		}
 	});
 }
 

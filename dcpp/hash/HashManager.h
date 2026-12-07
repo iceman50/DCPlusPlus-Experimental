@@ -147,6 +147,9 @@ public:
 	void resumeHashing() noexcept;
 	bool isHashingPaused() const noexcept;
 
+	/** Whether a hash database maintenance job is queued or running. */
+	bool isMaintenanceRunning() const noexcept { return maintenanceJobs > 0; }
+
 private:
 	class HashStoreMaintenanceWorker : public Thread {
 	public:
@@ -412,6 +415,7 @@ private:
 	void scheduleHashStoreMaintenance(function<bool ()> operation, HashStoreMaintenanceCallback callback);
 
 	HashStoreMaintenanceWorker hashStoreMaintenance;
+	std::atomic<int> maintenanceJobs { 0 };
 	/** hashers[0] (primary) always exists and runs database rebuilds; others are added as drives are
 	 * hashed in parallel and kept until shutdown. Guarded by hashersCs, taken after cs. */
 	vector<std::unique_ptr<Hasher>> hashers;

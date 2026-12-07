@@ -45,6 +45,8 @@ public:
 	typedef X<10> Corrupted;
 	/** A stored favorite hub was changed (through editFavorite). */
 	typedef X<11> FavoriteUpdated;
+	/** The favorite download directories were added to, removed from or renamed. */
+	typedef X<12> FavoriteDirectoriesUpdated;
 	
 	virtual void on(DownloadStarting, const string&) noexcept { }
 	virtual void on(DownloadFailed, const string&, bool isCached) noexcept { }
@@ -52,6 +54,7 @@ public:
 	virtual void on(FavoriteAdded, const FavoriteHubEntryPtr) noexcept { }
 	virtual void on(FavoriteRemoved, const FavoriteHubEntryPtr) noexcept { }
 	virtual void on(FavoriteUpdated, const FavoriteHubEntryPtr) noexcept { }
+	virtual void on(FavoriteDirectoriesUpdated) noexcept { }
 	virtual void on(UserAdded, const FavoriteUser&) noexcept { }
 	virtual void on(UserUpdated, const FavoriteUser&) noexcept { }
 	virtual void on(UserRemoved, const FavoriteUser&) noexcept { }

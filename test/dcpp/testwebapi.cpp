@@ -30,6 +30,7 @@
 #include <dcpp/core/crypto/CryptoManager.h>
 #include <dcpp/core/io/File.h>
 #include <dcpp/bbs/BBSManager.h>
+#include <dcpp/connection/ConnectionManager.h>
 #include <dcpp/connection/http/HttpManager.h>
 #include <dcpp/connection/socket/BufferedSocket.h>
 #include <dcpp/connectivity/ConnectivityManager.h>
@@ -91,6 +92,8 @@ protected:
 		TimerManager::newInstance();
 		ClientManager::newInstance();
 		ConnectivityManager::newInstance();
+		HashManager::newInstance();
+		HashManager::getInstance()->startup([](float) { });
 		CryptoManager::newInstance();
 		SettingsManager::getInstance()->set(SettingsManager::TLS_CERTIFICATE_FILE, (base / "local.crt").u8string());
 		SettingsManager::getInstance()->set(SettingsManager::TLS_PRIVATE_KEY_FILE, (base / "local.key").u8string());
@@ -107,6 +110,8 @@ protected:
 		WebServerManager::getInstance()->stop();
 		WebServerManager::deleteInstance();
 		CryptoManager::deleteInstance();
+		HashManager::getInstance()->shutdown();
+		HashManager::deleteInstance();
 		ConnectivityManager::deleteInstance();
 		ClientManager::deleteInstance();
 		TimerManager::getInstance()->shutdown();
@@ -1172,7 +1177,6 @@ class webhubs : public webapi {
 protected:
 	void SetUp() override {
 		webapi::SetUp();
-		HashManager::newInstance();
 		SearchManager::newInstance();
 		UploadManager::newInstance();
 		QueueManager::newInstance();
@@ -1198,8 +1202,6 @@ protected:
 		QueueManager::deleteInstance();
 		UploadManager::deleteInstance();
 		SearchManager::deleteInstance();
-		HashManager::getInstance()->shutdown();
-		HashManager::deleteInstance();
 		webapi::TearDown();
 	}
 };
@@ -1758,4 +1760,244 @@ TEST_F(webhubs, favorite_hubs_are_listed_edited_and_follow_their_hub) {
 	EXPECT_EQ(404, s.call("GET", path)["code"]);
 	EXPECT_EQ(404, s.call("DELETE", path)["code"]);
 	EXPECT_EQ(1u, s.call("GET", "favorite_hubs/0/50")["data"].size());
+}
+
+TEST_F(webhubs, filesystem_and_favorite_directories) {
+	addUser("viewer", "viewer-password", { "settings_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	// The filesystem
+	const auto dir = base / "browse";
+	std::filesystem::create_directories(dir / "sub");
+	{ std::ofstream(dir / "file.mp3") << "12345"; }
+	const string dirText = dir.u8string();
+
+	auto listing = s.call("POST", "filesystem/list_items", { { "path", dirText } });
+	ASSERT_EQ(200, listing["code"]) << listing.dump();
+	ASSERT_EQ(2u, listing["data"].size());
+	bool sawFile = false, sawFolder = false;
+	for(const auto& item: listing["data"]) {
+		if(item["name"] == "file.mp3") {
+			sawFile = true;
+			EXPECT_EQ("file", item["type"]["id"]);
+			EXPECT_EQ("audio", item["type"]["content_type"]);
+			EXPECT_EQ("mp3", item["type"]["str"]);
+			EXPECT_EQ(5, item["size"]);
+		} else if(item["name"] == "sub") {
+			sawFolder = true;
+			EXPECT_EQ("directory", item["type"]["id"]);
+		}
+	}
+	EXPECT_TRUE(sawFile && sawFolder);
+
+	auto folders = s.call("POST", "filesystem/list_items", { { "path", dirText }, { "directories_only", true } });
+	ASSERT_EQ(1u, folders["data"].size());
+	EXPECT_EQ("sub", folders["data"][0]["name"]);
+	EXPECT_EQ(400, s.call("POST", "filesystem/list_items", { { "path", (dir / "nothing").u8string() } })["code"]);
+	auto drives = s.call("POST", "filesystem/list_items", { { "path", "" } });
+	EXPECT_EQ(200, drives["code"]);
+	EXPECT_FALSE(drives["data"].empty());
+
+	const string made = (dir / "made" / "deeper").u8string();
+	EXPECT_EQ(204, s.call("POST", "filesystem/directory", { { "path", made } })["code"]);
+	EXPECT_TRUE(std::filesystem::is_directory(dir / "made" / "deeper"));
+	EXPECT_EQ(400, s.call("POST", "filesystem/directory", { { "path", made } })["code"]);
+	EXPECT_EQ(422, s.call("POST", "filesystem/directory", { { "path", "relative" } })["code"]);
+
+	auto disk = s.call("POST", "filesystem/disk_info", { { "paths", json::array({ dirText, (dir / "not" / "yet").u8string() }) } });
+	ASSERT_EQ(200, disk["code"]);
+	ASSERT_EQ(2u, disk["data"].size());
+	EXPECT_GT(disk["data"][0]["total_space"].get<int64_t>(), 0);
+	EXPECT_GT(disk["data"][1]["total_space"].get<int64_t>(), 0);
+
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/filesystem/list_items", json({ { "path", dirText } }).dump(), bearer(viewer)).status);
+
+	// Favorite directories
+	ASSERT_EQ(204, s.call("POST", "favorite_directories/listeners/favorite_directories_updated")["code"]);
+	EXPECT_TRUE(s.call("GET", "favorite_directories")["data"].empty());
+
+	const string favPath = (dir / "downloads").u8string();
+	auto added = s.call("POST", "favorite_directories", { { "path", favPath }, { "name", "Movies" } });
+	ASSERT_EQ(200, added["code"]) << added.dump();
+	const string id = added["data"]["id"];
+	EXPECT_EQ("Movies", added["data"]["name"]);
+	EXPECT_EQ(39u, id.size());
+	auto ev = s.event("favorite_directories_updated");
+	ASSERT_FALSE(ev.is_null());
+	EXPECT_EQ(1u, ev["data"].size());
+
+	auto dupPath = s.call("POST", "favorite_directories", { { "path", favPath }, { "name", "Other" } });
+	EXPECT_EQ(422, dupPath["code"]);
+	EXPECT_EQ("path", dupPath["error"]["field"]);
+	auto dupName = s.call("POST", "favorite_directories", { { "path", (dir / "elsewhere").u8string() }, { "name", "movies" } });
+	EXPECT_EQ(422, dupName["code"]);
+	EXPECT_EQ("name", dupName["error"]["field"]);
+	EXPECT_EQ(422, s.call("POST", "favorite_directories", { { "path", "relative" } })["code"]);
+
+	auto list = s.call("GET", "favorite_directories");
+	ASSERT_EQ(1u, list["data"].size());
+	EXPECT_EQ(id, list["data"][0]["id"]);
+	auto grouped = s.call("GET", "favorite_directories/grouped_paths");
+	ASSERT_EQ(1u, grouped["data"].size());
+	EXPECT_EQ("Movies", grouped["data"][0]["name"]);
+	EXPECT_EQ(1u, grouped["data"][0]["paths"].size());
+
+	EXPECT_EQ(200, s.call("GET", "favorite_directories/" + id)["code"]);
+	EXPECT_EQ(404, s.call("GET", "favorite_directories/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")["code"]);
+	auto renamed = s.call("PATCH", "favorite_directories/" + id, { { "name", "Films" } });
+	ASSERT_EQ(200, renamed["code"]);
+	EXPECT_EQ("Films", renamed["data"]["name"]);
+	EXPECT_EQ("Films", s.call("GET", "favorite_directories/" + id)["data"]["name"]);
+
+	EXPECT_EQ(204, s.call("DELETE", "favorite_directories/" + id)["code"]);
+	EXPECT_TRUE(s.call("GET", "favorite_directories")["data"].empty());
+	EXPECT_EQ(404, s.call("DELETE", "favorite_directories/" + id)["code"]);
+
+	// Anyone can read them, only settings editors can change them.
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/favorite_directories", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/favorite_directories", json({ { "path", favPath } }).dump(), bearer(viewer)).status);
+}
+
+TEST_F(webhubs, hash_status_pause_and_maintenance) {
+	addUser("viewer", "viewer-password", { "share_view" });
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "hash_database_status", "hash_statistics" }) {
+		ASSERT_EQ(204, s.call("POST", string("hash/listeners/") + name)["code"]);
+	}
+
+	auto status = s.call("GET", "hash/database_status");
+	ASSERT_EQ(200, status["code"]);
+	EXPECT_FALSE(status["data"]["maintenance_running"].get<bool>());
+	EXPECT_TRUE(status["data"].contains("file_index_size"));
+
+	auto stats = s.call("GET", "hash/stats");
+	ASSERT_EQ(200, stats["code"]);
+	EXPECT_EQ(0, stats["data"]["hash_files_left"]);
+	EXPECT_FALSE(stats["data"]["pause_forced"].get<bool>());
+	EXPECT_TRUE(stats["data"].contains("max_hash_speed"));
+
+	EXPECT_EQ(204, s.call("POST", "hash/pause")["code"]);
+	EXPECT_TRUE(s.call("GET", "hash/stats")["data"]["pause_forced"].get<bool>());
+	// Pausing twice is no more than once; one resume ends it.
+	EXPECT_EQ(204, s.call("POST", "hash/pause")["code"]);
+	EXPECT_EQ(204, s.call("POST", "hash/resume")["code"]);
+	EXPECT_FALSE(s.call("GET", "hash/stats")["data"]["pause_forced"].get<bool>());
+	auto statsEvent = s.event("hash_statistics");
+	ASSERT_FALSE(statsEvent.is_null());
+	EXPECT_TRUE(statsEvent["data"].contains("pause_forced"));
+
+	EXPECT_EQ(422, s.call("POST", "hash/optimize_database", json::object())["code"]);
+	EXPECT_EQ(204, s.call("POST", "hash/optimize_database", { { "verify", false } })["code"]);
+	EXPECT_TRUE(waitUntil([&] { return !s.call("GET", "hash/database_status")["data"]["maintenance_running"].get<bool>(); }, 15000));
+	auto dbEvent = s.event("hash_database_status");
+	EXPECT_FALSE(dbEvent.is_null());
+
+	EXPECT_EQ(501, s.call("POST", "hash/stop")["code"]);
+	EXPECT_EQ(501, s.call("POST", "hash/rename_path", { { "old_path", "a" }, { "new_path", "b" } })["code"]);
+
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(200, http(h, "GET", "/api/v1/hash/stats", "", bearer(viewer)).status);
+	EXPECT_EQ(403, http(h, "POST", "/api/v1/hash/pause", "", bearer(viewer)).status);
+}
+
+TEST_F(webhubs, transfers_follow_the_connections) {
+	addUser("viewer", "viewer-password", { "settings_view" });
+	ConnectionManager::newInstance();
+	// Must go before the timers and the server whatever way the test ends.
+	std::shared_ptr<void> connections(nullptr, [](void*) {
+		WebServerManager::getInstance()->stop();
+		ConnectionManager::deleteInstance();
+	});
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	for(auto name: { "transfer_added", "transfer_updated", "transfer_removed", "transfer_failed", "transfer_statistics" }) {
+		ASSERT_EQ(204, s.call("POST", string("transfers/listeners/") + name)["code"]);
+	}
+
+	EXPECT_TRUE(s.call("GET", "transfers")["data"].empty());
+	auto stats = s.call("GET", "transfers/stats");
+	ASSERT_EQ(200, stats["code"]);
+	EXPECT_EQ(0, stats["data"]["uploads"]);
+	EXPECT_EQ(0, stats["data"]["downloads"]);
+	auto bytes = s.call("GET", "transfers/transferred_bytes");
+	ASSERT_EQ(200, bytes["code"]);
+	EXPECT_TRUE(bytes["data"].contains("session_downloaded"));
+	EXPECT_EQ(200, s.call("GET", "transfers/tranferred_bytes")["code"]);
+
+	auto* client = ClientManager::getInstance()->getClient("dchub://127.0.0.1:1");
+	client->emulateCommand("$MyINFO $ALL alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	auto alice = ClientManager::getInstance()->findLegacyUser("alice");
+	ASSERT_TRUE(alice.user);
+
+	// A connection waiting to be made is a waiting transfer.
+	ConnectionQueueItem cqi(HintedUser(alice.user, "dchub://127.0.0.1:1"), CONNECTION_TYPE_DOWNLOAD, "tok1");
+	ConnectionManager::getInstance()->fire(ConnectionManagerListener::Added(), &cqi);
+
+	auto added = s.event("transfer_added");
+	ASSERT_FALSE(added.is_null());
+	const int id = added["data"]["id"];
+	EXPECT_TRUE(added["data"]["download"].get<bool>());
+	EXPECT_EQ("waiting", added["data"]["status"]["id"]);
+	EXPECT_EQ("Connecting", added["data"]["status"]["str"]);
+	EXPECT_EQ("alice", added["data"]["user"]["nicks"]);
+	EXPECT_TRUE(added["data"]["queue_file_id"].is_null());
+
+	auto list = s.call("GET", "transfers");
+	ASSERT_EQ(1u, list["data"].size());
+	EXPECT_EQ(id, list["data"][0]["id"]);
+	EXPECT_EQ(200, s.call("GET", "transfers/" + std::to_string(id))["code"]);
+	EXPECT_EQ(404, s.call("GET", "transfers/99999")["code"]);
+
+	// A failed connection keeps its place and says why.
+	cqi.setLastError("No route");
+	ConnectionManager::getInstance()->fire(ConnectionManagerListener::Failed(), &cqi, string("No route"));
+	auto updated = s.event("transfer_updated");
+	ASSERT_FALSE(updated.is_null());
+	EXPECT_EQ(id, updated["data"]["id"]);
+	EXPECT_EQ("failed", updated["data"]["status"]["id"]);
+	auto failed = s.event("transfer_failed");
+	ASSERT_FALSE(failed.is_null());
+	EXPECT_EQ("failed", failed["data"]["status"]["id"]);
+	EXPECT_EQ("No route", failed["data"]["status"]["str"]);
+
+	// Retrying puts it back to waiting.
+	cqi.setState(ConnectionQueueItem::CONNECTING);
+	ConnectionManager::getInstance()->fire(ConnectionManagerListener::StatusChanged(), &cqi);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "transfers/" + std::to_string(id))["data"]["status"]["str"] == "Connecting"; }));
+
+	// Private connections aren't transfers.
+	ConnectionQueueItem pm(HintedUser(alice.user, "dchub://127.0.0.1:1"), CONNECTION_TYPE_PM, "tok2");
+	ConnectionManager::getInstance()->fire(ConnectionManagerListener::Added(), &pm);
+
+	// Forcing and disconnecting work on a known transfer, and are refused for a missing one.
+	EXPECT_EQ(204, s.call("POST", "transfers/" + std::to_string(id) + "/force")["code"]);
+	EXPECT_EQ(204, s.call("POST", "transfers/" + std::to_string(id) + "/disconnect")["code"]);
+	EXPECT_EQ(404, s.call("POST", "transfers/99999/force")["code"]);
+	EXPECT_EQ(1u, s.call("GET", "transfers")["data"].size());
+
+	WebClient h;
+	ASSERT_TRUE(h.open(port, false));
+	const auto viewer = token("viewer", "viewer-password");
+	EXPECT_EQ(403, http(h, "GET", "/api/v1/transfers", "", bearer(viewer)).status);
+
+	ConnectionManager::getInstance()->fire(ConnectionManagerListener::Removed(), &cqi);
+	auto removed = s.event("transfer_removed");
+	ASSERT_FALSE(removed.is_null());
+	EXPECT_EQ(id, removed["data"]["id"]);
+	EXPECT_TRUE(s.call("GET", "transfers")["data"].empty());
+
+	ClientManager::getInstance()->putClient(client);
 }

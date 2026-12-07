@@ -30,6 +30,9 @@ public:
 
 	typedef X<0> TTHDone;
 	typedef X<1> TTHFailed;
+	/** A hash database maintenance job (verify, optimize, compact) began or ended. */
+	typedef X<2> MaintenanceStarted;
+	typedef X<3> MaintenanceFinished;
 
 	enum class Failure {
 		FILE_IO,
@@ -48,6 +51,8 @@ public:
 	/** A queued hash job reached a terminal failure. Defaulted for listeners that only need success. */
 	virtual void on(TTHFailed, const string& /* fileName */, int64_t /* size */, uint32_t /* timestamp */,
 		uint64_t /* jobId */, Failure /* reason */, const string& /* detail */) noexcept { }
+	virtual void on(MaintenanceStarted) noexcept { }
+	virtual void on(MaintenanceFinished) noexcept { }
 };
 
 }

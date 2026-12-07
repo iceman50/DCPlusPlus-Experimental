@@ -29,6 +29,7 @@
 #include <dcpp/web/modules/HistoryStore.h>
 #include <dcpp/web/modules/HubService.h>
 #include <dcpp/web/modules/PrivateChatService.h>
+#include <dcpp/web/modules/TransferService.h>
 #include <dcpp/web/server/TaskPool.h>
 #include <dcpp/web/server/Timer.h>
 #include <dcpp/web/server/WebServer.h>
@@ -97,6 +98,7 @@ public:
 	EventLog& getEventLog() noexcept { return eventLog; }
 	HistoryStore& getHistory() noexcept { return history; }
 	FavoriteHubService& getFavoriteHubs() noexcept { return favoriteHubs; }
+	TransferService& getTransfers() noexcept { return transfers; }
 	HubService& getHubService() noexcept { return hubService; }
 	PrivateChatService& getPrivateChatService() noexcept { return privateChats; }
 
@@ -197,6 +199,7 @@ private:
 	HubService hubService;
 	FavoriteHubService favoriteHubs;
 	PrivateChatService privateChats;
+	TransferService transfers;
 	TaskPool pool;
 	TimerService timers;
 	WebServer server;
