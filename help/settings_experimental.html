@@ -380,9 +380,14 @@ boards the hub announces, or that its posts refer to, are ignored, with a single
 
 <h2 id="webserver">Web server</h2>
 <p>The web server lets a browser, or an app that speaks the AirDC++ web API, control this client from this
-computer or from other devices: chat, queue, search and the rest of the AirDC++ web interface. It is off by
-default. Its own settings are kept in <code>web-server.json</code> and its accounts in <code>web-users.json</code>,
-both in the settings folder.</p>
+computer or from other devices. It is off by default. Its own settings are kept in <code>web-server.json</code>
+and its accounts in <code>web-users.json</code>, both in the settings folder.</p>
+<p><b>The web interface.</b> Open the server's address in a browser, on this computer or a phone, and sign in with
+one of the accounts below. It has the open hubs with their chat and users (and connecting to more hubs, by address
+or from the favorites), private messages, search with downloading, and the download queue, and it shows the
+transfer speeds and sets away mode. An account sees only the pages its rights allow. <b>Keep me signed in</b>
+remembers the sign-in on that device until you sign out, so use it only on a device of your own. The pages are the
+files in the <code>web-resources</code> folder next to the program.</p>
 <dl style="margin-left: 40px;">
   <dt>Run the web server</dt>
   <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ENABLED">Starts the web server, and starts it again with DC++ from now
@@ -402,8 +407,8 @@ sure the port is not forwarded from the internet unless you mean to. The HTTP po
 computer. Default: off.</dd>
   <dt>Accounts</dt>
   <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ACCOUNTS">The accounts that can log in. An administrator can do
-everything, including changing the other accounts: accounts with only some rights are added in the web interface
-(Settings, Web users). <b>Change password</b> ends the account's sessions. Passwords have at least 8 characters
+everything, including changing the other accounts: accounts with only some rights are added through the web API
+(the web interface has no page for that). <b>Change password</b> ends the account's sessions. Passwords have at least 8 characters
 and are stored only as a salted, slow hash. The last administrator can't be removed.</dd>
 </dl>
 <p><b>What the web API covers.</b> Hubs and chat, private chats, users, favorite hubs, favorite folders, the
@@ -421,10 +426,10 @@ the System Log. Hooks apply to what is done through the web API and to what web 
 do in DC++'s own windows. A file list of an ADC user is asked for one folder at a time as it is browsed; that of an
 NMDC user is always loaded whole. Programs can upload a file and share it temporarily with a hub or a user, stop a
 running share refresh, and listen for the searches other users send you.
-Programs can also add items to the context menus of the web interface (the <em>menus</em> module). The web
-interface's own Settings pages show and change this client's settings (nick, slots, ports, limits, logging and so
-on); where the interface has a setting that this client doesn't, the page shows it but the value isn't used by anything
-and is forgotten when the web server stops. A chat message that starts with a slash is a command: programs that listen
+Programs can also add items to the context menus of a web interface that asks for them (the <em>menus</em>
+module), and can read and change this client's settings (nick, slots, ports, limits, logging and so on); a setting
+the AirDC++ API has and this client doesn't is accepted but not used, and is forgotten when the web server
+stops. A chat message that starts with a slash is a command: programs that listen
 for commands get it, and it isn't sent to the hub or the user.</p>
 
 <h2>Other: offline message outbox</h2>

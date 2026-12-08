@@ -406,6 +406,7 @@ function New-DistPackage {
 		Copy-Item -LiteralPath $themesPath -Destination (Join-Path $stageDir "Themes") -Recurse -Force
 		Copy-Item -LiteralPath $emoticonPath -Destination (Join-Path $stageDir "Emoticons") -Recurse -Force
 		Copy-Item -LiteralPath $iconPacksPath -Destination (Join-Path $stageDir "IconPacks") -Recurse -Force
+		Copy-Item -LiteralPath (Join-Path $RepoRoot "web-resources") -Destination (Join-Path $stageDir "web-resources") -Recurse -Force
 		$helpFiles = @("DCPlusPlus.chm", "cshelp.rtf") | Where-Object { Test-Path -LiteralPath (Join-Path $binDir $_) -PathType Leaf }
 		if(@($helpFiles).Count -eq 2) {
 			foreach($file in $helpFiles) { Copy-Item -LiteralPath (Join-Path $binDir $file) -Destination $stageDir }

@@ -238,7 +238,8 @@ HttpResponse FileServer::handle(const HttpRequest& request) const {
 HttpResponse FileServer::serveFile(const HttpRequest& request, const std::string& root, const std::string& relative, bool noCache) const {
 	std::string native = relative;
 	std::replace(native.begin(), native.end(), '/', PATH_SEPARATOR);
-	return serveFromPath(request, root + native, relative, noCache ? "no-store" : "max-age=86400", false);
+	// The UI's files keep their names over updates, so a browser must ask for them again each time.
+	return serveFromPath(request, root + native, relative, noCache ? "no-store" : "no-cache", false);
 }
 
 HttpResponse FileServer::serveLocalFile(const HttpRequest& request, const std::string& path, const std::string& name) const {

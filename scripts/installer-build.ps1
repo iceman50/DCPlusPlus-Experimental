@@ -6,7 +6,7 @@ Build the x64 MinGW release NSIS installer.
 Stages the distributable payload, generates the English NSIS string catalog,
 and compiles installer/DCPlusPlus.nsi. The installed DCPlusPlus.exe is copied
 from the stripped DCPlusPlus.exe and is accompanied by its matching PDB, the BFE
-changelog, legal notices, flat Themes, flat Emoticons, and bundled icon packs.
+changelog, legal notices, flat Themes, flat Emoticons, bundled icon packs, and the web interface.
 The English help (DCPlusPlus.chm and cshelp.rtf) must have been built with
 i18n=1 help=1; the locale folder is included when that build produced one.
 
@@ -196,6 +196,7 @@ Copy-Item -LiteralPath (Join-Path $repoRoot "ThirdPartyLicenses.txt") -Destinati
 Copy-Item -LiteralPath $themesDirectory -Destination (Join-Path $stageDirectory "Themes") -Recurse -Force
 Copy-Item -LiteralPath $emoticonsDirectory -Destination (Join-Path $stageDirectory "Emoticons") -Recurse -Force
 Copy-Item -LiteralPath $iconPacksDirectory -Destination (Join-Path $stageDirectory "IconPacks") -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $repoRoot "web-resources") -Destination (Join-Path $stageDirectory "web-resources") -Recurse -Force
 Write-EnglishCatalog -StringsPath (Join-Path $stageDirectory "Strings.xml") -StageDirectory $stageDirectory
 
 Push-Location -LiteralPath $stageDirectory

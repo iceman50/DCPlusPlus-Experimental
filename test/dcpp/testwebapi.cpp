@@ -862,6 +862,8 @@ TEST_F(webapi, web_ui_files_are_served_safely) {
 	EXPECT_EQ(200, r.status);
 	EXPECT_EQ("0123456789", r.raw);
 	EXPECT_NE(string::npos, r.head.find("javascript"));
+	// The files keep their names over updates, so they are asked for again each time.
+	EXPECT_NE(string::npos, r.head.find("Cache-Control: no-cache"));
 
 	r = http(c, "GET", "/static/app.js", "", "Range: bytes=2-4\r\n");
 	EXPECT_EQ(206, r.status);

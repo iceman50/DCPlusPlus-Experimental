@@ -25,7 +25,7 @@ output.mkdir(parents=True, exist_ok=True)
 revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
 build = re.search(r'DCPP_BUILD_NUMBER (\d+)', (root / 'build/release-mingw-x64/dcpp/version-build.inc').read_text()).group(1)
 database = binary / 'GeoLite2-Country.mmdb'
-validation = subprocess.check_output([str(root / 'build/validate-mmdb.exe'), str(database)], text=True)
+validation = subprocess.check_output([str(root / 'local-tools/validate-mmdb.exe'), str(database)], text=True)
 epoch = int(re.search(r'build_epoch=(\d+)', validation).group(1))
 date = datetime.fromtimestamp(epoch, timezone.utc)
 assert 0 <= (datetime.now(timezone.utc) - date).days <= 30, 'Database snapshot is stale'
@@ -53,7 +53,7 @@ else:
     print('No locale folder; the package will contain English only.')
 for name in ('changelog-bfe.txt', 'COPYING.TXT', 'License.txt', 'ThirdPartyLicenses.txt'):
     files[name] = root / name
-for directory in ('Themes', 'Emoticons', 'IconPacks'):
+for directory in ('Themes', 'Emoticons', 'IconPacks', 'web-resources'):
     for path in sorted((root / directory).rglob('*')):
         if path.is_file(): files[path.relative_to(root).as_posix()] = path
 files['TOUCHSCREEN-TESTING.md'] = root / 'docs/touchscreen-testing.md'
