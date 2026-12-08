@@ -151,6 +151,7 @@ void Client::connectImpl(bool resetAttemptedHubUrls, const string* nick, const s
 	}
 	markHubUrlAttempted(connectionUrl);
 	updateActivity();
+	keyprintMismatch = false;
 
 	if(sock) {
 		BufferedSocket::putSocket(sock);
@@ -339,6 +340,7 @@ void Client::on(Connected) noexcept {
 }
 
 void Client::on(Failed, const string& aLine) noexcept {
+	keyprintMismatch = sock && sock->isKeyprintMismatch();
 	state = STATE_DISCONNECTED;
 	updateCounts(true);
 	updateActivity();

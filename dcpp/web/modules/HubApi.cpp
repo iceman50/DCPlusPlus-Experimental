@@ -466,7 +466,7 @@ json HubApi::serializeHub(const HubEntry::Ptr& hub) {
 		{ "identity", {
 			{ "name", s.name.empty() ? hub->getUrl() : s.name },
 			{ "description", s.description },
-			{ "supports", json::array() }
+			{ "supports", s.supports }
 		} },
 		{ "connect_state", hub->serializeConnectState() },
 		{ "hub_url", hub->getUrl() },

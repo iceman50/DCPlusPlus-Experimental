@@ -208,6 +208,8 @@ public:
 	virtual bool isTrusted() const noexcept { return false; }
 	/** True when the peer's certificate has expired but was accepted (its keyprint was pinned); `notAfter` is when it expired. */
 	virtual bool getExpiredCertificate(time_t& notAfter) const noexcept { return false; }
+	/** True when the connection was refused because the peer's certificate doesn't have the expected keyprint. */
+	virtual bool isKeyprintMismatch() const noexcept { return false; }
 	virtual string getCipherName() const noexcept { return Util::emptyString; }
 	/** The TLS version, cipher and key exchange group in use, for showing to the user; empty for a plain connection. */
 	virtual string getTlsInfo() const noexcept { return Util::emptyString; }

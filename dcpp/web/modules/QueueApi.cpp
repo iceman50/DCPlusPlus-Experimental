@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2011-2024 AirDC++ Project
  * Copyright (C) 2026 iceman50
  *
  * This program is free software; you can redistribute it and/or modify
@@ -118,7 +119,7 @@ std::string formatFileStatus(const QueueFile::Data& d) {
 
 std::string formatBundleStatus(const QueueBundle::Data& d) {
 	if(d.completed) {
-		return "Finished";
+		return d.shared ? "Shared" : "Finished";
 	}
 
 	const auto pct = std::to_string(percentOf(d.downloaded, d.size)) + "%";
@@ -397,7 +398,7 @@ json QueueBundleUtils::serializeProperty(const QueueBundle::Ptr& item, int prope
 		return serializeSources(countSources(*d->sources));
 	case PROP_STATUS:
 		return {
-			{ "id", d->completed ? "completed" : "queued" },
+			{ "id", d->shared ? "shared" : (d->completed ? "completed" : "queued") },
 			{ "failed", false },
 			{ "downloaded", d->completed },
 			{ "completed", d->completed },

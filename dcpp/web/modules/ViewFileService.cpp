@@ -134,6 +134,10 @@ void ViewFileService::stop() {
 
 	for(const auto& f: left) {
 		if(!f->isLocal()) {
+			// A download that is not over would otherwise stay in the queue with nobody to show it to.
+			if(auto qm = QueueManager::getInstance()) {
+				qm->remove(f->getPath());
+			}
 			File::deleteFile(f->getPath());
 		}
 	}
@@ -217,8 +221,13 @@ ViewFile::Ptr ViewFileService::addUserFile(const std::string& name, const TTHVal
 		throw Exception("The queue is not available");
 	}
 
+	// Only the last part of the name: the file belongs in the temporary folder itself.
+	auto baseName = name;
+	std::replace(baseName.begin(), baseName.end(), '/', PATH_SEPARATOR);
+	baseName = Util::validateFileName(Util::getFileName(baseName));
+
 	// The name carries the hash, so two files with the same name don't meet.
-	const auto path = Util::getTempPath() + "dcweb-view-" + tth.toBase32().substr(0, 12) + "-" + Util::validateFileName(name);
+	const auto path = Util::getTempPath() + "dcweb-view-" + tth.toBase32().substr(0, 12) + "-" + baseName;
 	File::deleteFile(path);
 
 	auto file = std::make_shared<ViewFile>(tth, name, path, size, text, false);

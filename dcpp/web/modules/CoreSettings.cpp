@@ -18,6 +18,10 @@
 #include "stdinc.h"
 #include <dcpp/web/modules/CoreSettings.h>
 
+#include <dcpp/connection/ConnectionManager.h>
+#include <dcpp/connectivity/ConnectivityManager.h>
+#include <dcpp/util/Util.h>
+#include <dcpp/search/SearchManager.h>
 #include <dcpp/settings/SettingsManager.h>
 
 #include <limits>
@@ -44,6 +48,7 @@ public:
 		switch(kind()) {
 		case STR: return sm->get(static_cast<SM::StrSetting>(key), true);
 		case INT: return sm->get(static_cast<SM::IntSetting>(key), true);
+		case INT64: return scaled(sm->get(static_cast<SM::Int64Setting>(key), true));
 		default: return sm->get(static_cast<SM::BoolSetting>(key), true);
 		}
 	}
@@ -53,6 +58,7 @@ public:
 		switch(kind()) {
 		case STR: return sm->getDefault(static_cast<SM::StrSetting>(key));
 		case INT: return sm->getDefault(static_cast<SM::IntSetting>(key));
+		case INT64: return scaled(sm->getDefault(static_cast<SM::Int64Setting>(key)));
 		default: return sm->getDefault(static_cast<SM::BoolSetting>(key));
 		}
 	}
@@ -62,6 +68,7 @@ public:
 		switch(kind()) {
 		case STR: sm->set(static_cast<SM::StrSetting>(key), v.get<std::string>()); break;
 		case INT: sm->set(static_cast<SM::IntSetting>(key), v.get<int>()); break;
+		case INT64: sm->set(static_cast<SM::Int64Setting>(key), v.get<int64_t>() * scale); break;
 		default: sm->set(static_cast<SM::BoolSetting>(key), v.get<bool>()); break;
 		}
 	}
@@ -71,6 +78,7 @@ public:
 		switch(kind()) {
 		case STR: sm->setDefault(static_cast<SM::StrSetting>(key), v.get<std::string>()); break;
 		case INT: sm->setDefault(static_cast<SM::IntSetting>(key), v.get<int>()); break;
+		case INT64: sm->setDefault(static_cast<SM::Int64Setting>(key), v.get<int64_t>() * scale); break;
 		default: sm->setDefault(static_cast<SM::BoolSetting>(key), v.get<bool>() ? 1 : 0); break;
 		}
 	}
@@ -79,7 +87,41 @@ public:
 		SM::getInstance()->unset(static_cast<size_t>(key));
 	}
 
+	// The connection settings the automatic detection chooses for itself.
+	bool usingAutoValue(bool force) const override {
+		return autoConnection && (force || SM::getInstance()->get(SM::AUTO_DETECT_CONNECTION, true));
+	}
+
+	json getAutoValue() const override {
+		// The ports are those the client listens on.
+		const std::string* port = nullptr;
+		if(key == SM::TCP_PORT && ConnectionManager::getInstance()) {
+			port = &ConnectionManager::getInstance()->getPort();
+		} else if(key == SM::TLS_PORT && ConnectionManager::getInstance()) {
+			port = &ConnectionManager::getInstance()->getSecurePort();
+		} else if(key == SM::UDP_PORT && SearchManager::getInstance()) {
+			port = &SearchManager::getInstance()->getPort();
+		}
+		if(port && !port->empty()) {
+			return Util::toInt(*port);
+		}
+
+		auto* cm = ConnectivityManager::getInstance();
+		if(!cm) {
+			return getValue();
+		}
+		switch(kind()) {
+		case STR: return cm->get(static_cast<SM::StrSetting>(key));
+		case INT: return cm->get(static_cast<SM::IntSetting>(key));
+		case BOOL: return cm->get(static_cast<SM::BoolSetting>(key));
+		default: return getValue();
+		}
+	}
+
 	unsigned effect = EFFECT_NONE;
+	bool autoConnection = false;
+	/** For a 64 bit setting: how many of its units make one of the API's. */
+	int64_t scale = 1;
 
 	// For building the table.
 	CoreSettingItem& opt() { optional = true; return *this; }
@@ -88,17 +130,26 @@ public:
 	CoreSettingItem& unit(const std::string& u) { title += " (" + u + ")"; return *this; }
 	CoreSettingItem& fx(unsigned e) { effect = e; return *this; }
 	CoreSettingItem& options(std::initializer_list<EnumOption> list) { enumOptions = list; return *this; }
+	CoreSettingItem& detected() { autoConnection = true; return *this; }
 
 private:
-	enum Kind { STR, INT, BOOL };
+	enum Kind { STR, INT, BOOL, INT64 };
 	Kind kind() const {
-		return key < static_cast<int>(SM::INT_FIRST) ? STR : (key < static_cast<int>(SM::BOOL_FIRST) ? INT : BOOL);
+		if(key < static_cast<int>(SM::INT_FIRST)) return STR;
+		if(key < static_cast<int>(SM::BOOL_FIRST)) return INT;
+		return key < static_cast<int>(SM::INT64_FIRST) ? BOOL : INT64;
+	}
+
+	/** Rounded up, so a limit smaller than one unit doesn't read as no limit. */
+	int scaled(int64_t value) const {
+		const auto units = value / scale + (value % scale > 0 ? 1 : 0);
+		return static_cast<int>((std::min)(units, static_cast<int64_t>((std::numeric_limits<int>::max)())));
 	}
 
 	const int key;
 };
 
-/** A setting AirDC++ has and this client doesn't: it keeps what it is given while the server runs, and nothing uses it. */
+/** A setting of the web API that this client doesn't have: it keeps what it is given while the server runs, and nothing uses it. */
 class UnusedSettingItem : public JsonSettingItem {
 public:
 	UnusedSettingItem(const std::string& name, Type type, const std::string& title, const json& defaultValue) :
@@ -142,6 +193,11 @@ private:
 	CoreSettingItem& flag(const char* key, SM::BoolSetting s, const char* title) {
 		return add(new CoreSettingItem(key, s, ApiSettingItem::TYPE_BOOLEAN, title));
 	}
+	CoreSettingItem& big(const char* key, SM::Int64Setting s, const char* title, int64_t scale) {
+		auto& item = add(new CoreSettingItem(key, s, ApiSettingItem::TYPE_NUMBER, title)).range(0, (std::numeric_limits<int>::max)());
+		item.scale = scale;
+		return item;
+	}
 
 	UnusedSettingItem& unusedStr(const char* key, const char* title, const std::string& def = std::string(), Type type = ApiSettingItem::TYPE_STRING) {
 		return add(new UnusedSettingItem(key, type, title, def));
@@ -158,7 +214,7 @@ private:
 
 void Table::build() {
 	typedef ApiSettingItem::EnumOption Opt;
-	const unsigned conn = EFFECT_CONNECTIVITY, proxy = EFFECT_PROXY;
+	const unsigned conn = EFFECT_CONNECTIVITY, proxy = EFFECT_PROXY, share = EFFECT_SHARE;
 	const int top = (std::numeric_limits<int>::max)();
 
 	// ---- Profile
@@ -225,24 +281,24 @@ void Table::build() {
 
 	// ---- Connectivity
 	const std::initializer_list<Opt> modes = { Opt{ -1, "Disabled" }, Opt{ 0, "Active mode" }, Opt{ 1, "Active mode (UPnP)" }, Opt{ 2, "Passive mode" } };
-	flag("connection_auto_v4", SM::AUTO_DETECT_CONNECTION, "Detect the IPv4 connection automatically").fx(conn);
-	str("connection_bind_v4", SM::BIND_ADDRESS, "IPv4 bind address").opt().fx(conn);
-	num("connection_mode_v4", SM::INCOMING_CONNECTIONS, "IPv4 incoming connections").range(SM::INCOMING_DISABLED, SM::INCOMING_LAST).options(modes).fx(conn);
-	str("connection_ip_v4", SM::EXTERNAL_IP, "IPv4 external address").opt().fx(conn);
+	flag("connection_auto_v4", SM::AUTO_DETECT_CONNECTION, "Detect the connection settings automatically").fx(conn);
+	str("connection_bind_v4", SM::BIND_ADDRESS, "IPv4 bind address").opt().fx(conn).detected();
+	num("connection_mode_v4", SM::INCOMING_CONNECTIONS, "IPv4 incoming connections").range(SM::INCOMING_DISABLED, SM::INCOMING_LAST).options(modes).fx(conn).detected();
+	str("connection_ip_v4", SM::EXTERNAL_IP, "IPv4 external address").opt().fx(conn).detected();
 	unusedFlag("connection_update_ip_v4", "Update the IPv4 address from the router", true);
-	flag("connection_ip_override_v4", SM::NO_IP_OVERRIDE, "Use the IPv4 address given even if a hub reports another").fx(conn);
+	flag("connection_ip_override_v4", SM::NO_IP_OVERRIDE, "Use the IPv4 address given even if a hub reports another").fx(conn).detected();
 
 	unusedFlag("connection_auto_v6", "Detect the IPv6 connection automatically", true);
-	str("connection_bind_v6", SM::BIND_ADDRESS6, "IPv6 bind address").opt().fx(conn);
-	num("connection_mode_v6", SM::INCOMING_CONNECTIONS6, "IPv6 incoming connections").range(SM::INCOMING_DISABLED, SM::INCOMING_LAST).options(modes).fx(conn);
-	str("connection_ip_v6", SM::EXTERNAL_IP6, "IPv6 external address").opt().fx(conn);
+	str("connection_bind_v6", SM::BIND_ADDRESS6, "IPv6 bind address").opt().fx(conn).detected();
+	num("connection_mode_v6", SM::INCOMING_CONNECTIONS6, "IPv6 incoming connections").range(SM::INCOMING_DISABLED, SM::INCOMING_LAST).options(modes).fx(conn).detected();
+	str("connection_ip_v6", SM::EXTERNAL_IP6, "IPv6 external address").opt().fx(conn).detected();
 	unusedFlag("connection_update_ip_v6", "Update the IPv6 address from the router", true);
-	flag("connection_ip_override_v6", SM::NO_IP_OVERRIDE6, "Use the IPv6 address given even if a hub reports another").fx(conn);
+	flag("connection_ip_override_v6", SM::NO_IP_OVERRIDE6, "Use the IPv6 address given even if a hub reports another").fx(conn).detected();
 
-	num("tcp_port", SM::TCP_PORT, "TCP port").range(0, 65535).fx(conn);
-	num("udp_port", SM::UDP_PORT, "UDP port").range(0, 65535).fx(conn);
-	num("tls_port", SM::TLS_PORT, "TLS port").range(0, 65535).fx(conn);
-	str("preferred_port_mapper", SM::MAPPER, "Preferred port mapper").opt().fx(conn);
+	num("tcp_port", SM::TCP_PORT, "TCP port").range(0, 65535).fx(conn).detected();
+	num("udp_port", SM::UDP_PORT, "UDP port").range(0, 65535).fx(conn).detected();
+	num("tls_port", SM::TLS_PORT, "TLS port").range(0, 65535).fx(conn).detected();
+	str("preferred_port_mapper", SM::MAPPER, "Preferred port mapper").opt().fx(conn).detected();
 
 	// ---- Download limits
 	unusedFlag("download_auto_limits", "Choose the download limits automatically", false);
@@ -293,11 +349,11 @@ void Table::build() {
 	// ---- Share
 	unusedStr("share_skiplist", "Don't share files that match", std::string()).opt();
 	unusedFlag("share_skiplist_regex", "Use regular expressions in the list", false);
-	flag("share_hidden", SM::SHARE_HIDDEN, "Share hidden files and folders");
+	flag("share_hidden", SM::SHARE_HIDDEN, "Share hidden files and folders").fx(share);
 	unusedFlag("share_no_empty_dirs", "Don't share empty folders", false);
-	flag("share_no_zero_byte", SM::SKIP_ZERO_BYTE, "Don't share empty files");
-	unusedNum("share_max_size", "Don't share files bigger than", 0).unit("MiB");
-	unusedFlag("share_follow_symlinks", "Follow symbolic links", false);
+	flag("share_no_zero_byte", SM::SKIP_ZERO_BYTE, "Don't share empty files").fx(share);
+	big("share_max_size", SM::SHARING_SKIPLIST_MAXSIZE, "Don't share files bigger than", 1024 * 1024).unit("MiB").fx(share);
+	flag("share_follow_symlinks", SM::FOLLOW_LINKS, "Follow symbolic links").fx(share);
 
 	// ---- Logging
 	str("log_directory", SM::LOG_DIRECTORY, "Log directory", ApiSettingItem::TYPE_DIRECTORY_PATH);

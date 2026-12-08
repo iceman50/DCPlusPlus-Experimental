@@ -267,6 +267,7 @@ bool WebServerManager::start() {
 		return false;
 	}
 
+	stopping = false;
 	pool.start(static_cast<size_t>(settings.get(WebServerSettings::SERVER_THREADS).num()));
 	timers.start();
 
@@ -349,6 +350,7 @@ void WebServerManager::stop() {
 	if(!running && !server.isListening()) {
 		return;
 	}
+	stopping = true;
 	running = false;
 
 	if(timerAdded.exchange(false) && TimerManager::getInstance()) {
@@ -499,16 +501,37 @@ bool WebServerManager::sameOrigin(const HttpRequest& request) {
 
 // ---- HTTP ----------------------------------------------------------------------------------------
 
-size_t WebServerManager::maxBodySize(const HttpRequest& request) {
-	if(isApiPath(request.path)) {
-		return maxApiBodySize;
+size_t WebServerManager::maxBodySize(const HttpRequest& request, const ConnectionInfo& info) {
+	const bool api = isApiPath(request.path);
+	const bool upload = isTempPath(request.path) && request.method == "POST";
+	if(!api && !upload) {
+		return 1024;
 	}
 
-	// A file is only taken from a client that says who it is (the session is checked when it has arrived).
-	if(isTempPath(request.path) && request.method == "POST" && (!request.header("X-Authorization").empty() || !request.header("Authorization").empty())) {
-		return TempFileService::maxFileSize;
+	// A small body needs no look at who sends it; it is checked when the request is handled.
+	const auto& length = request.header("Content-Length");
+	if(request.header("Transfer-Encoding").empty() && Util::toInt64(length) <= static_cast<int64_t>(maxAnonymousSize)) {
+		return maxAnonymousSize;
 	}
-	return 1024;
+
+	// Only a signed in client may make the server hold more than that.
+	const auto& xAuthorization = request.header("X-Authorization");
+	const auto& authorization = xAuthorization.empty() ? request.header("Authorization") : xAuthorization;
+	if(authorization.empty() || !sameOrigin(request)) {
+		return maxAnonymousSize;
+	}
+
+	SessionPtr session;
+	try {
+		session = userManager.parseHttpSession(authorization, info.ip);
+	} catch(const std::exception&) {
+		return maxAnonymousSize;
+	}
+
+	if(api) {
+		return maxApiBodySize;
+	}
+	return session->getUser()->hasPermission(Access::FILESYSTEM_EDIT) ? TempFileService::maxFileSize : maxAnonymousSize;
 }
 
 HttpResponse WebServerManager::handleHttp(const HttpRequest& request, const ConnectionInfo& info) {
@@ -647,7 +670,7 @@ HttpResponse WebServerManager::handleApiHttp(const HttpRequest& request, const C
 	json body;
 	if(!request.body.empty()) {
 		try {
-			body = json::parse(request.body);
+			body = parseClientJson(request.body);
 		} catch(const std::exception& e) {
 			return jsonError(status::bad_request, std::string("Failed to parse JSON: ") + e.what());
 		}
@@ -704,9 +727,18 @@ HttpResponse WebServerManager::handleApiHttp(const HttpRequest& request, const C
 
 		if(isDeferred && code == status::deferred) {
 			std::unique_lock<std::mutex> l(deferred->mutex);
-			if(!deferred->cv.wait_for(l, std::chrono::seconds(deferredTimeoutSeconds), [&] { return deferred->done; })) {
-				deferred->done = true;
-				return jsonError(504, "The request timed out");
+			// In short steps: the program closing must not wait for an answer that will never come.
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(deferredTimeoutSeconds);
+			while(!deferred->done) {
+				if(stopping) {
+					deferred->done = true;
+					return jsonError(status::service_unavailable, "The web server is stopping");
+				}
+				if(std::chrono::steady_clock::now() >= deadline) {
+					deferred->done = true;
+					return jsonError(504, "The request timed out");
+				}
+				deferred->cv.wait_for(l, std::chrono::milliseconds(200));
 			}
 			code = deferred->code;
 			data = deferred->data;
@@ -750,6 +782,7 @@ void WebServerManager::webSocketOpened(const std::shared_ptr<WebSocketConnection
 	}
 	state->created = GET_TICK();
 	socket->setUserData(state);
+	socket->setMaxMessage(maxAnonymousSize);
 
 	std::lock_guard<std::mutex> l(mutex);
 	sockets[socket->id()] = socket;
@@ -810,6 +843,7 @@ void WebServerManager::onSocketAuthenticated(const SessionPtr& session, const st
 	}
 
 	session->onSocketConnected(socket);
+	socket->setMaxMessage(0);
 }
 
 void WebServerManager::onSessionRemoved(const SessionPtr& session, bool userChanged) {
@@ -827,6 +861,7 @@ void WebServerManager::onSessionRemoved(const SessionPtr& session, bool userChan
 	}
 
 	session->onSocketDisconnected();
+	socket->setMaxMessage(maxAnonymousSize);
 
 	if(userChanged) {
 		socket->close(ws::CloseCode::Normal, "Re-authentication required");
@@ -852,9 +887,17 @@ void WebServerManager::sendSocketResponse(const std::shared_ptr<WebSocketConnect
 void WebServerManager::webSocketMessage(const std::shared_ptr<WebSocketConnection>& socket, const std::string& text) {
 	// Requests are handled by the pool: a slow one doesn't hold up the others, and the connection
 	// thread keeps reading and answering pings.
-	if(!pool.post([this, socket, text] { handleSocketRequest(socket, text); })) {
+	// The bytes are counted until the task is gone, run or dropped.
+	std::shared_ptr<void> held;
+	if(queuedRequestBytes.fetch_add(text.size()) + text.size() <= maxQueuedRequestBytes) {
+		held = std::shared_ptr<void>(this, [size = text.size()](WebServerManager* m) { m->queuedRequestBytes -= size; });
+	} else {
+		queuedRequestBytes -= text.size();
+	}
+
+	if(!held || !pool.post([this, socket, text, held] { handleSocketRequest(socket, text); })) {
 		try {
-			json request = json::parse(text);
+			json request = parseClientJson(text);
 			sendSocketResponse(socket, JsonUtil::getOptionalFieldDefault<int>("callback_id", request, -1), status::service_unavailable,
 				nullptr, ApiRequest::toResponseErrorStr("The server is busy"));
 		} catch(const std::exception&) {
@@ -873,7 +916,7 @@ void WebServerManager::handleSocketRequest(const std::shared_ptr<WebSocketConnec
 	std::string method, path;
 	json data;
 	try {
-		const auto request = json::parse(text);
+		const auto request = parseClientJson(text);
 		callbackId = JsonUtil::getOptionalFieldDefault<int>("callback_id", request, -1);
 		path = request.at("path").get<std::string>();
 		method = request.at("method").get<std::string>();

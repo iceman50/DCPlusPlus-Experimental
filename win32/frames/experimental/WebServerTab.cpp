@@ -77,7 +77,7 @@ void WebServerTab::build() {
 		auto cur = group->addChild(Grid::Seed(7, 1));
 		cur->column(0).mode = GridInfo::FILL;
 
-		enabled = cur->addChild(CheckBox::Seed(T_("Run the web server (web interface and apps that use the AirDC++ web API)")));
+		enabled = cur->addChild(CheckBox::Seed(T_("Run the web server (web interface, and programs that use its web API)")));
 		enabled->setHelpId(IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ENABLED);
 		enabled->setChecked(SETTING(WEB_SERVER_ENABLED));
 		enabled->onClicked([this] { handleEnabled(); });

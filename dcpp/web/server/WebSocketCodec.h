@@ -89,6 +89,9 @@ class Reader {
 public:
 	explicit Reader(size_t maxMessageBytes = 16 * 1024 * 1024) : maxMessage(maxMessageBytes) { }
 
+	/** Change the largest message accepted; applies to the frames not yet looked at. */
+	void setMaxMessage(size_t bytes) noexcept { maxMessage = bytes; }
+
 	/** Add received bytes. Call next() until it returns false before adding more. */
 	void append(const char* data, size_t len);
 	void append(const string& data) { append(data.data(), data.size()); }

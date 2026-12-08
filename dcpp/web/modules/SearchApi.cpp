@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2011-2024 AirDC++ Project
  * Copyright (C) 2026 iceman50
  *
  * This program is free software; you can redistribute it and/or modify
@@ -294,7 +295,7 @@ SearchResultGroup::Ptr SearchSessionApi::getResult(ApiRequest& request) const {
 	return result;
 }
 
-json SearchSessionApi::serializeQueueInfo(const std::string& searchToken, uint64_t queueTime, size_t count) const {
+json SearchSessionApi::serializeQueueInfo(const SearchInstance::Ptr& instance, const std::string& searchToken, uint64_t queueTime, size_t count) {
 	return {
 		{ "queue_time", queueTime },
 		{ "search_id", searchToken },
@@ -343,13 +344,14 @@ int SearchSessionApi::handlePostHubSearch(ApiRequest& request) {
 	// Hubs to search in: all of the connected ones when none are named
 	const auto hubUrls = JsonUtil::getOptionalFieldDefault<std::vector<std::string>>("hub_urls", body, std::vector<std::string>());
 
-	return answerFromCore(request, [this, keep = request.getSession(), query, hubUrls]() -> json {
-		auto result = parent->getService().hubSearch(instance, query, hubUrls);
+	// Not "this": the search, and this part of the module with it, may expire before the work runs.
+	return answerFromCore(request, [keep = request.getSession(), service = &parent->getService(), instance = instance, query, hubUrls]() -> json {
+		auto result = service->hubSearch(instance, query, hubUrls);
 		if(!result.error.empty()) {
 			throw RequestException(status::bad_request, result.error);
 		}
 
-		return serializeQueueInfo(instance->getCurrentSearchToken(), result.queueTime, result.queuedCount);
+		return serializeQueueInfo(instance, instance->getCurrentSearchToken(), result.queueTime, result.queuedCount);
 	});
 }
 
@@ -370,7 +372,7 @@ int SearchSessionApi::handleDownload(ApiRequest& request) {
 		children.resize(MAX_DOWNLOAD_SOURCES);
 	}
 
-	return answerFromCore(request, [this, keep = request.getSession(), group, dir, name, priority, children]() -> json {
+	return answerFromCore(request, [keep = request.getSession(), group, dir, name, priority, children]() -> json {
 		auto& qm = queueManager();
 		auto& queue = keep->getServer()->getQueue();
 		std::string error;
@@ -493,7 +495,7 @@ void SearchSessionApi::onReset() {
 }
 
 void SearchSessionApi::onHubSearchQueued(const std::string& searchToken, uint64_t queueTime, size_t count) {
-	maybeSend("search_hub_searches_queued", [&] { return serializeQueueInfo(searchToken, queueTime, count); });
+	maybeSend("search_hub_searches_queued", [&] { return serializeQueueInfo(instance, searchToken, queueTime, count); });
 }
 
 void SearchSessionApi::onHubSearchSent(const std::string& searchToken, int sent) {
@@ -514,7 +516,13 @@ SearchApi::SearchApi(Session* s) : HookApiModule(s, Access::SEARCH, Access::SEAR
 		"search_instance_created",
 		"search_instance_removed",
 		"search_types_updated",
-		"search_incoming_search"
+		"search_incoming_search",
+		// Of every search at once; each search offers them for itself alone too.
+		"search_user_result",
+		"search_result_added",
+		"search_result_updated",
+		"search_hub_searches_queued",
+		"search_hub_searches_sent"
 	});
 
 	handler(Access::SEARCH, METHOD_POST, {}, &SearchApi::handleCreateInstance);
@@ -652,6 +660,13 @@ int SearchApi::handleCreateInstance(ApiRequest& request) {
 	const auto& body = request.getRequestBody();
 	const auto expiration = JsonUtil::getRangeFieldDefault<int>("expiration", body, DEFAULT_INSTANCE_EXPIRATION_MINUTES, 0);
 	const auto suffix = JsonUtil::getOptionalFieldDefault<std::string>("owner_suffix", body, std::string());
+
+	// Each keeps its results, and one that never expires stays until its owner goes.
+	constexpr size_t maxInstances = 200;
+	if(getService().getInstances().size() >= maxInstances) {
+		request.setResponseErrorStr("There are too many searches open");
+		return status::service_unavailable;
+	}
 
 	auto instance = getService().createInstance(createOwnerId(suffix), static_cast<uint64_t>(expiration));
 	request.setResponseBody(serializeInstance(instance, getService()));

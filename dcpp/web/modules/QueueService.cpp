@@ -19,6 +19,7 @@
 #include <dcpp/web/modules/QueueService.h>
 
 #include <dcpp/queue/QueueManager.h>
+#include <dcpp/share/ShareManager.h>
 #include <dcpp/transfer/download/Download.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/util/text/Text.h>
@@ -174,6 +175,7 @@ void QueueService::start() {
 		std::lock_guard<std::mutex> l(mutex);
 		files.clear();
 		byTarget.clear();
+		byTTH.clear();
 		bundles.clear();
 		bundlesByFolder.clear();
 		pendingRoots.clear();
@@ -279,10 +281,8 @@ QueueFile::Ptr QueueService::findFile(const std::string& target) const {
 std::vector<QueueFile::Ptr> QueueService::findFiles(const TTHValue& tth) const {
 	std::lock_guard<std::mutex> l(mutex);
 	std::vector<QueueFile::Ptr> ret;
-	for(const auto& f: files) {
-		if(f.second->getData()->tth == tth) {
-			ret.push_back(f.second);
-		}
+	for(auto range = byTTH.equal_range(tth); range.first != range.second; ++range.first) {
+		ret.push_back(range.first->second);
 	}
 	return ret;
 }
@@ -433,6 +433,9 @@ int QueueService::refresh(BundleState& state, bool first) {
 	d.runningFiles = a.running;
 	d.directories = static_cast<int>(a.directories.size());
 	d.completed = a.files > 0 && a.finished == a.files;
+	if(!d.completed || d.files != old->files) {
+		d.shared = false;
+	}
 	d.added = a.first;
 	d.timeFinished = d.completed ? a.lastFinished : 0;
 
@@ -463,7 +466,7 @@ int QueueService::refresh(BundleState& state, bool first) {
 	if(d.name != old->name || d.target != old->target) mask |= QueueBundle::CHANGED_NAME;
 	if(d.size != old->size || d.files != old->files || d.directories != old->directories || d.isFile != old->isFile) mask |= QueueBundle::CHANGED_SIZE;
 	if(d.priority != old->priority || d.paused != old->paused) mask |= QueueBundle::CHANGED_PRIORITY;
-	if(d.completed != old->completed || d.timeFinished != old->timeFinished || d.finishedFiles != old->finishedFiles) mask |= QueueBundle::CHANGED_STATUS;
+	if(d.completed != old->completed || d.shared != old->shared || d.timeFinished != old->timeFinished || d.finishedFiles != old->finishedFiles) mask |= QueueBundle::CHANGED_STATUS;
 	if(a.usersChanged) mask |= QueueBundle::CHANGED_SOURCES;
 	if(d.downloaded != old->downloaded || d.speed != old->speed || d.secondsLeft != old->secondsLeft || d.runningFiles != old->runningFiles) mask |= QueueBundle::CHANGED_TICK;
 	a.usersChanged = false;
@@ -598,6 +601,7 @@ void QueueService::addFile(const QueueFile::Ptr& file, Events& events) {
 	const auto d = file->getData();
 	files[file->getToken()] = file;
 	byTarget[keyOf(d->target)] = file;
+	byTTH.emplace(d->tth, file);
 	queuedBytes += contribution(*d);
 	if(d->running) {
 		runningFiles.insert(file->getToken());
@@ -615,6 +619,12 @@ void QueueService::removeFile(const QueueFile::Ptr& file, Events& events) {
 	queuedBytes -= contribution(*d);
 	files.erase(file->getToken());
 	byTarget.erase(keyOf(d->target));
+	for(auto range = byTTH.equal_range(d->tth); range.first != range.second; ++range.first) {
+		if(range.first->second == file) {
+			byTTH.erase(range.first);
+			break;
+		}
+	}
 	justFinished.erase(file->getToken());
 	runningFiles.erase(file->getToken());
 	retained.erase(std::remove(retained.begin(), retained.end(), file->getToken()), retained.end());
@@ -810,9 +820,65 @@ void QueueService::on(QueueManagerListener::StatusUpdated, QueueItem* qi) noexce
 	deliver(events);
 }
 
-void QueueService::on(TimerManagerListener::Second, uint64_t) noexcept {
+void QueueService::checkShared(Events& events) {
+	auto sm = ShareManager::getInstance();
+	if(!sm) {
+		return;
+	}
+
+	typedef std::vector<std::pair<std::string, TTHValue>> Files;
+	std::vector<std::pair<uint32_t, Files>> finished;
+	{
+		std::lock_guard<std::mutex> l(mutex);
+		for(const auto& i: bundles) {
+			const auto data = i.second.bundle->getData();
+			if(!data->completed || data->shared) {
+				continue;
+			}
+
+			// The share has its own lock, so what to look for is copied first.
+			Files list;
+			for(const auto& member: i.second.members) {
+				const auto file = member.second->getData();
+				list.emplace_back(file->target, file->tth);
+			}
+			finished.emplace_back(i.first, std::move(list));
+		}
+	}
+
+	for(const auto& i: finished) {
+		const bool shared = std::all_of(i.second.begin(), i.second.end(), [sm](const auto& file) {
+			return sm->isRealPathShared(file.first) && sm->isTTHShared(file.second);
+		});
+		if(!shared) {
+			continue;
+		}
+
+		std::lock_guard<std::mutex> l(mutex);
+		auto state = bundles.find(i.first);
+		if(state == bundles.end()) {
+			continue;
+		}
+
+		auto data = *state->second.bundle->getData();
+		if(data.completed && !data.shared && data.files == static_cast<int>(i.second.size())) {
+			data.shared = true;
+			state->second.bundle->setData(data);
+			events.items.push_back({ Events::BUNDLE_UPDATED, nullptr, state->second.bundle, QueueBundle::CHANGED_STATUS });
+		}
+	}
+}
+
+void QueueService::on(TimerManagerListener::Second, uint64_t tick) noexcept {
 	if(!running) {
 		return;
+	}
+
+	if(tick - shareChecked >= 3000) {
+		shareChecked = tick;
+		Events events;
+		checkShared(events);
+		deliver(events);
 	}
 
 	std::vector<uint32_t> tokens;

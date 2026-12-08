@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2011-2024 AirDC++ Project
  * Copyright (C) 2026 iceman50
  *
  * This program is free software; you can redistribute it and/or modify
@@ -101,7 +102,7 @@ private:
 	int handleGetChildren(ApiRequest& request);
 
 	SearchResultGroup::Ptr getResult(ApiRequest& request) const;
-	json serializeQueueInfo(const std::string& searchToken, uint64_t queueTime, size_t count) const;
+	static json serializeQueueInfo(const SearchInstance::Ptr& instance, const std::string& searchToken, uint64_t queueTime, size_t count);
 
 	SearchApi* const parent;
 	const SearchInstance::Ptr instance;

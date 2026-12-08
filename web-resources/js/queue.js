@@ -1,22 +1,12 @@
+// Copyright (C) 2026 iceman50
 // The download queue.
 
 import { api } from './api.js';
-import { h, replace, formatBytes, formatSpeed, attempt, throttle } from './dom.js';
+import { h, replace, formatBytes, formatSpeed, formatDuration, attempt, throttle } from './dom.js';
 
 const MAX_BUNDLES = 500;
 const EVENTS = ['queue_bundle_added', 'queue_bundle_removed', 'queue_bundle_updated'];
 const PRIORITIES = [[1, 'Paused'], [2, 'Lowest'], [3, 'Low'], [4, 'Normal'], [5, 'High'], [6, 'Highest']];
-
-function formatDuration(seconds) {
-	if(!(seconds > 0)) {
-		return '';
-	}
-	const minutes = Math.floor(seconds / 60);
-	if(minutes >= 60) {
-		return `${Math.floor(minutes / 60)} h ${minutes % 60} min left`;
-	}
-	return minutes ? `${minutes} min left` : `${seconds} s left`;
-}
 
 // A row is made once and then only filled in, so that an open priority list isn't pulled away.
 function createRow(id) {

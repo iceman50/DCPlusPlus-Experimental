@@ -128,6 +128,8 @@ public:
 		int runningFiles = 0;
 		int directories = 0;
 		bool completed = false;
+		/** Finished, and all its files are in the share. */
+		bool shared = false;
 		bool paused = false;
 		std::shared_ptr<const std::vector<UserPtr>> sources = std::make_shared<const std::vector<UserPtr>>();
 	};
@@ -256,6 +258,9 @@ private:
 	};
 	void deliver(Events& events);
 
+	/** Notice the finished bundles whose files have appeared in the share. Takes the mutex itself. */
+	void checkShared(Events& events);
+
 	static bool isTracked(const QueueItem* qi) noexcept;
 	static void read(QueueFile::Data& data, const QueueItem* qi);
 
@@ -271,6 +276,8 @@ private:
 	void trim(Events& events);
 
 	std::atomic<bool> running { false };
+	/** When the share was last looked at for finished bundles. */
+	std::atomic<uint64_t> shareChecked { 0 };
 	bool listening = false;
 	bool timing = false;
 
@@ -279,6 +286,8 @@ private:
 	uint32_t nextBundle = 1;
 	std::map<uint32_t, QueueFile::Ptr> files;
 	std::map<std::string, QueueFile::Ptr> byTarget;
+	/** "Is this file queued" is asked for every search result and every file of a list that is shown. */
+	std::multimap<TTHValue, QueueFile::Ptr> byTTH;
 	std::map<uint32_t, BundleState> bundles;
 	std::map<std::string, std::vector<uint32_t>> bundlesByFolder;
 	/** By lower case folder: the folder as it was given, and when. */

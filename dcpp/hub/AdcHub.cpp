@@ -288,6 +288,21 @@ void AdcHub::handle(AdcCommand::SUP, AdcCommand& c) noexcept {
 	bool rtfChanged = false;
 	bool bbsAdvertised = false;
 	bool bbsRemoved = false;
+	{
+		std::lock_guard<std::mutex> l(hubSupportsMutex);
+		for(auto& i: c.getParameters()) {
+			if(i.size() != 6 || (i.compare(0, 2, "AD") != 0 && i.compare(0, 2, "RM") != 0)) {
+				continue;
+			}
+			const auto feature = i.substr(2);
+			const auto found = std::find(hubSupports.begin(), hubSupports.end(), feature);
+			if(i[0] == 'A' && found == hubSupports.end() && hubSupports.size() < 64) {
+				hubSupports.push_back(feature);
+			} else if(i[0] == 'R' && found != hubSupports.end()) {
+				hubSupports.erase(found);
+			}
+		}
+	}
 	for(auto& i: c.getParameters()) {
 		if(i == BAS0_SUPPORT) {
 			baseOk = true;
@@ -1702,6 +1717,11 @@ bool AdcHub::secureAvail(uint32_t target, const string& protocol, const string& 
 	return true;
 }
 
+StringList AdcHub::getHubSupports() const {
+	std::lock_guard<std::mutex> l(hubSupportsMutex);
+	return hubSupports;
+}
+
 void AdcHub::on(Connected c) noexcept {
 	clearUsers();
 	Client::on(c);
@@ -1727,6 +1747,10 @@ void AdcHub::on(Connected c) noexcept {
 	supportsTIGR = false;
 	supportsBBS0 = false;
 	BBSManager::getInstance()->setHubSupported(getHubUrl(), false);
+	{
+		std::lock_guard<std::mutex> l(hubSupportsMutex);
+		hubSupports.clear();
+	}
 
 	AdcCommand cmd(AdcCommand::CMD_SUP, AdcCommand::TYPE_HUB);
 	cmd.addParam(BAS0_SUPPORT).addParam(BASE_SUPPORT).addParam(TIGR_SUPPORT);

@@ -1,4 +1,5 @@
 Licenses contained in this file:
+- AirDC++ Web API credit
 - libmaxminddb and GeoLite2
 - GoSquared flag icons
 - MiniUPnPc and libnatpmp license
@@ -9,6 +10,19 @@ Licenses contained in this file:
 - zlib license
 - Zstandard BSD license
 - GNU gettext runtime and gnulib license
+
+--- AirDC++ Web API credit ---
+
+The web server and web API of DC++ Experimental (dcpp/web) are modeled on the
+AirDC++ Web API and adapt parts of its code; they are not an exact replica of
+it.
+
+Copyright (C) 2011-2024 AirDC++ Project
+https://airdcpp.net
+
+The adapted code is licensed under the GNU General Public License, version 3 or
+(at your option) any later version:
+https://www.gnu.org/licenses/gpl-3.0.html
 
 --- libmaxminddb and GeoLite2 ---
 

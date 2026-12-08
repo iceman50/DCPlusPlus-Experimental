@@ -27,6 +27,32 @@
 
 namespace dcpp {
 
+namespace {
+
+/** The user a definition made by ignoreChat ignores; none for any other definition. */
+UserMatchManager::IgnoredUser ignoredBy(const UserMatch& match) {
+	UserMatchManager::IgnoredUser ret;
+	if(!match.isSet(UserMatch::GENERATED) || !match.isSet(UserMatch::IGNORE_CHAT)) {
+		return ret;
+	}
+
+	const auto exact = [](const UserMatch::Rule& rule, int field) {
+		return rule.field == field && rule.getMethod() == UserMatch::Rule::EXACT && !rule.pattern.empty();
+	};
+
+	auto cm = ClientManager::getInstance();
+	const auto& rules = match.rules;
+	if(rules.size() == 1 && exact(rules[0], UserMatch::Rule::CID) && rules[0].pattern.size() == 39) {
+		ret.user = cm->getUser(CID(rules[0].pattern));
+	} else if(rules.size() == 2 && exact(rules[0], UserMatch::Rule::NICK) && exact(rules[1], UserMatch::Rule::HUB_ADDRESS)) {
+		ret.user = cm->getUser(rules[0].pattern, rules[1].pattern);
+		ret.nick = rules[0].pattern;
+	}
+	return ret;
+}
+
+}
+
 UserMatchManager::UserMatchManager() {
 	SettingsManager::getInstance()->addListener(this);
 }
@@ -94,6 +120,8 @@ void UserMatchManager::setList(UserMatches&& newList, bool updateUsers) {
 		const_cast<UserMatches&>(list) = move(newList);
 		styleIndices = move(newIndices);
 	}
+
+	fire(UserMatchManagerListener::ListChanged());
 
 	if(updateUsers) {
 		/* this is here as a convenience because user properties have to be refreshed most of the
@@ -218,6 +246,33 @@ void UserMatchManager::ignoreChat(const HintedUser& user, bool ignore) {
 
 	newList.insert(newList.begin(), std::move(matcher));
 	setList(move(newList), false);
+}
+
+vector<UserMatchManager::IgnoredUser> UserMatchManager::getIgnoredUsers() const {
+	vector<IgnoredUser> ret;
+	unordered_set<string> seen;
+	for(const auto& match: getList()) {
+		auto ignored = ignoredBy(match);
+		if(ignored.user && seen.insert(ignored.user->getCID().toBase32()).second) {
+			ret.push_back(std::move(ignored));
+		}
+	}
+	return ret;
+}
+
+bool UserMatchManager::removeIgnore(const CID& cid) {
+	auto newList = getList();
+	const auto before = newList.size();
+	newList.erase(std::remove_if(newList.begin(), newList.end(), [&cid](const UserMatch& match) {
+		const auto ignored = ignoredBy(match);
+		return ignored.user && ignored.user->getCID() == cid;
+	}), newList.end());
+
+	if(newList.size() == before) {
+		return false;
+	}
+	setList(std::move(newList));
+	return true;
 }
 
 void UserMatchManager::on(SettingsManagerListener::Load, SimpleXML& xml) noexcept {

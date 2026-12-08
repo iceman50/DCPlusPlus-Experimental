@@ -28,6 +28,7 @@
 #include <dcpp/forward.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/core/Singleton.h>
+#include <dcpp/core/Speaker.h>
 #include <dcpp/user/UserMatch.h>
 
 namespace dcpp {
@@ -36,10 +37,22 @@ using std::string;
 using std::unordered_set;
 using std::vector;
 
+class UserMatchManagerListener {
+public:
+	virtual ~UserMatchManagerListener() { }
+	template<int I> struct X { enum { TYPE = I }; };
+
+	/** The definitions were replaced. Fired from whichever thread changed them. */
+	typedef X<0> ListChanged;
+
+	virtual void on(ListChanged) noexcept { }
+};
+
 /** This class manages user matching definitions. Online users are matched against these
 definitions to find properties to apply (such as chat ignoring, custom colors...). */
 class UserMatchManager :
 	public Singleton<UserMatchManager>,
+	public Speaker<UserMatchManagerListener>,
 	private SettingsManagerListener
 {
 	typedef vector<UserMatch> UserMatches;
@@ -67,6 +80,17 @@ public:
 	to be ignored or un-ignored. If an untampered previously generated definition is already
 	existing, it is removed. */
 	void ignoreChat(const HintedUser& user, bool ignore);
+
+	/** A user ignored by a definition that ignoreChat made. */
+	struct IgnoredUser {
+		UserPtr user;
+		/** As the definition has it; only known for NMDC users. */
+		string nick;
+	};
+	vector<IgnoredUser> getIgnoredUsers() const;
+	/** Remove the definitions ignoreChat made to ignore the user, who need not be online.
+	@return whether there was one. */
+	bool removeIgnore(const CID& cid);
 
 private:
 	friend class Singleton<UserMatchManager>;

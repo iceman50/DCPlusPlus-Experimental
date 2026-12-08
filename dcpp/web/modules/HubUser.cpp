@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2011-2024 AirDC++ Project
  * Copyright (C) 2026 iceman50
  *
  * This program is free software; you can redistribute it and/or modify

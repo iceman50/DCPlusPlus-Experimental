@@ -148,6 +148,7 @@ protected:
 		bool trusted;
 		bool expired;
 		time_t expiredAt;
+		bool mismatch;
 	};
 
 	Outcome connect(X509* cert, EVP_PKEY* key, const string& pin, bool allowUntrusted, X509* chainCert = nullptr) {
@@ -160,7 +161,8 @@ protected:
 			EXPECT_EQ(1, SSL_CTX_add_extra_chain_cert(serverContext, chainCert));
 		}
 		TestTLS client(CryptoManager::SSL_CLIENT, allowUntrusted, pin, "hub.test"), server(CryptoManager::SSL_SERVER, true, "", "");
-		Outcome outcome { handshake(client, server), false, false, 0 };
+		Outcome outcome { handshake(client, server), false, false, 0, false };
+		outcome.mismatch = client.isKeyprintMismatch();
 		if(outcome.connected) {
 			outcome.trusted = client.isTrusted();
 			outcome.expired = client.getExpiredCertificate(outcome.expiredAt);
@@ -196,8 +198,10 @@ TEST_F(pinnedexpiredcertificate, an_expired_certificate_with_another_pin_is_refu
 	const auto cert = selfSigned(key.get(), -3 * 86400L), otherCert = selfSigned(other.get(), -3 * 86400L);
 	for(const bool allowUntrusted : { false, true }) {
 		SCOPED_TRACE(allowUntrusted);
-		EXPECT_FALSE(connect(cert.get(), key.get(), keyprintOf(otherCert.get()), allowUntrusted).connected)
-			<< "a keyprint that does not match must never be let through";
+		const auto result = connect(cert.get(), key.get(), keyprintOf(otherCert.get()), allowUntrusted);
+		EXPECT_FALSE(result.connected) << "a keyprint that does not match must never be let through";
+		// The hub says why it isn't connected.
+		EXPECT_TRUE(result.mismatch);
 	}
 }
 

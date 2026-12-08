@@ -1303,6 +1303,8 @@ bool ShareManager::scanPendingDirectories() {
 	const pft::PrivatePathScanner privacy;
 	while(!scanCancelled()) {
 		string realPath, vName;
+		StringList roots;
+		bool rescan = false;
 		{
 			WLock l(cs);
 			if(pendingDirectories.empty()) {
@@ -1316,12 +1318,16 @@ bool ShareManager::scanPendingDirectories() {
 			}
 			vName = i->second;
 			scanningDirectory = realPath;
+			// A folder that is shared already is scanned together with the others of its name, and the
+			// result replaces what they had. A new folder is added to what is there.
+			rescan = rescanDirectories.count(realPath) > 0;
+			roots = rescan ? getRealRoots(vName) : StringList { realPath };
 		}
 		ScopedFunctor([this] { WLock l(cs); scanningDirectory.clear(); });
 
 		updateFilterCache();
 		Directory::Ptr dp;
-		if(!scanRoot(privacy, realPath, vName, dp)) {
+		if(!std::all_of(roots.begin(), roots.end(), [&](const string& root) { return scanRoot(privacy, root, vName, dp); })) {
 			if(abortRequested && !stopping) {
 				// Stopped by the user: the folder is still waiting for its scan.
 				WLock l(cs);
@@ -1341,11 +1347,28 @@ bool ShareManager::scanPendingDirectories() {
 		{
 			continue;
 		}
-		merge(dp, realPath);
+		if(rescan) {
+			// A folder joined or left the name while it was scanned: scan again, after that change.
+			if(getRealRoots(vName) != roots) {
+				pendingDirectories.push_back(realPath);
+				continue;
+			}
+			directories[vName] = dp;
+			// The next file list shows it, as after a full refresh.
+			++listForce;
+			for(const auto& root: roots) {
+				rescanDirectories.erase(root);
+				pendingDirectories.erase(std::remove(pendingDirectories.begin(), pendingDirectories.end(), root), pendingDirectories.end());
+			}
+		} else {
+			merge(dp, realPath);
+		}
 		afterTreeChange();
 		scanned = true;
 		l.unlock();
-		fire(ShareManagerListener::RootScanned(), realPath);
+		for(const auto& root: roots) {
+			fire(ShareManagerListener::RootScanned(), root);
+		}
 	}
 	return scanned;
 }
@@ -2587,6 +2610,10 @@ optional<vector<ShareManager::ShareItemInfo>> ShareManager::getDirectoryContent(
 vector<ShareManager::ShareItemInfo> ShareManager::findFiles(const TTHValue& tth) const {
 	vector<ShareItemInfo> ret;
 	RLock l(cs);
+	// Only a file that is shared at all is worth walking the tree for its copies.
+	if(tthIndex.find(tth) == tthIndex.end()) {
+		return ret;
+	}
 	function<void (const Directory&)> collect = [&](const Directory& dir) {
 		for(const auto& file: dir.files) {
 			if(file.tth && *file.tth == tth) {
@@ -2651,6 +2678,7 @@ size_t ShareManager::refreshRoots(const StringList& realPaths) {
 			for(const auto& share: shares) {
 				if(Util::strnicmp(path, share.first, share.first.size()) == 0) {
 					matched = true;
+					rescanDirectories.insert(share.first);
 					if(std::find(pendingDirectories.begin(), pendingDirectories.end(), share.first) == pendingDirectories.end()) {
 						pendingDirectories.push_back(share.first);
 						++queued;

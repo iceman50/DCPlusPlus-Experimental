@@ -119,10 +119,6 @@ int TimerService::Clock::run() {
 	return 0;
 }
 
-Timer::~Timer() {
-	stop(true);
-}
-
 bool Timer::start(bool instantTick) {
 	{
 		std::lock_guard<std::mutex> l(service.mutex);
@@ -143,10 +139,10 @@ void Timer::stop(bool permanent) {
 	running = false;
 	if(permanent) {
 		permanentlyStopped = true;
-		// A callback that is queued or running is waited for, unless this is that callback or
-		// the service has stopped (which drops what was queued).
+		// Only a callback that has begun is waited for: one that is merely queued may be waiting for the very
+		// worker that makes this call, and run() skips it from now on.
 		service.idleCv.wait(l, [this] {
-			return !executing || service.stopping || executingThread == std::this_thread::get_id();
+			return executingThread == std::thread::id() || executingThread == std::this_thread::get_id();
 		});
 	}
 }
@@ -159,6 +155,11 @@ bool Timer::isRunning() const {
 void Timer::run() {
 	{
 		std::lock_guard<std::mutex> l(service.mutex);
+		if(!running) {
+			// Stopped while it was queued: what the callback uses may be gone.
+			executing = false;
+			return;
+		}
 		executingThread = std::this_thread::get_id();
 	}
 

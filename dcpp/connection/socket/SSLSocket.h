@@ -71,6 +71,7 @@ public:
 	bool isPrivateTransferSecure() const noexcept override;
 	virtual bool isTrusted() const noexcept;
 	bool getExpiredCertificate(time_t& notAfter) const noexcept override;
+	bool isKeyprintMismatch() const noexcept override { return keyprintMismatch; }
 	virtual string getCipherName() const noexcept;
 	string getTlsInfo() const noexcept override;
 	bool isPostQuantum() const noexcept override;
@@ -108,6 +109,7 @@ private:
 	bool classicalOnly = false;		// client: only classical key exchange groups were offered
 	bool avoidanceNoted = false;
 	uint64_t handshakeStart = 0;
+	bool keyprintMismatch = false;	// kept after the connection is closed
 };
 
 } // namespace dcpp

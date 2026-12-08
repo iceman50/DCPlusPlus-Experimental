@@ -1,3 +1,4 @@
+// Copyright (C) 2026 iceman50
 // The message list and the input box, for a hub and for a private chat alike.
 
 import { api } from './api.js';

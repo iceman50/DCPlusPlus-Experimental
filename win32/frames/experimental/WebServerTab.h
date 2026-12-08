@@ -21,7 +21,7 @@
 #include <win32/frames/experimental/ExperimentalTabs.h>
 
 /**
- * The web server that lets a browser or an app that speaks the AirDC++ web API control this client: the
+ * The web server that lets a browser or a program that uses its web API control this client: the
  * switch, the ports, who may connect, the accounts that can log in, and what the server is doing now.
  * The server's own settings live in web-server.json and the accounts in web-users.json (not in
  * DCPlusPlus.xml), so they are changed here through the web server manager.

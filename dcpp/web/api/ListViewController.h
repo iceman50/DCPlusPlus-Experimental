@@ -619,7 +619,7 @@ private:
 		itemListChanged = false;
 
 		if(needSort && sortProperty >= 0) {
-			std::stable_sort(matchingItems.begin(), matchingItems.end(), [&](const T& a, const T& b) {
+			sortLiveItems(matchingItems, [&](const T& a, const T& b) {
 				return itemSort(a, b, itemHandler, sortProperty, sortAscending);
 			});
 		}

@@ -468,7 +468,7 @@ size_t HttpParser::consumeChunkedBody(const char* data, size_t len) {
 		case ChunkState::Size:
 		case ChunkState::Trailer: {
 			const char c = data[used++];
-			if(++chunkOverhead > lim.maxChunkOverhead) {
+			if(++chunkOverhead > lim.maxChunkOverhead + bodyRead / 64) {
 				fail(400, "Too much chunk framing");
 				return used;
 			}
@@ -520,7 +520,7 @@ size_t HttpParser::consumeChunkedBody(const char* data, size_t len) {
 		}
 		case ChunkState::DataEnd: {
 			const char c = data[used++];
-			if(++chunkOverhead > lim.maxChunkOverhead) {
+			if(++chunkOverhead > lim.maxChunkOverhead + bodyRead / 64) {
 				fail(400, "Too much chunk framing");
 				return used;
 			}

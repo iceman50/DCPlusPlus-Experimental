@@ -316,6 +316,10 @@ lockedStatus(false)
 		if(effects & web::CoreSettings::EFFECT_PROXY) {
 			Socket::socksUpdated();
 		}
+		if(effects & web::CoreSettings::EFFECT_SHARE) {
+			ShareManager::getInstance()->setDirty();
+			ShareManager::getInstance()->refresh(true);
+		}
 		ClientManager::getInstance()->infoUpdated();
 	});
 
@@ -1434,7 +1438,7 @@ void MainWindow::updateStatus() {
 			webIdle > static_cast<uint64_t>(SETTING(AWAY_IDLE)) * 60 * 1000) ^ awayIdle)
 		{
 			awayIdle = !awayIdle;
-			awayIdle ? Util::incAway() : Util::decAway();
+			Util::setIdleAway(awayIdle);
 		}
 	}
 

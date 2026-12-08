@@ -161,6 +161,17 @@ int SettingApi::handleGetValues(ApiRequest& request) {
 	}
 
 	const auto items = parseKeys(body);
+
+	// Every account may read settings, since web interfaces need some of them. The ones that are or may
+	// contain a password are only for accounts that may look at the settings.
+	const bool secret = std::any_of(items.begin(), items.end(), [](const ApiSettingItem* i) {
+		return i->type == ApiSettingItem::TYPE_PASSWORD || i->name == "socks_user" || i->name == "http_proxy";
+	});
+	if(secret && !request.getSession()->getUser()->hasPermission(Access::SETTINGS_VIEW)) {
+		request.setResponseErrorStr("The permission settings_view is required to read these settings");
+		return status::forbidden;
+	}
+
 	return run(request, items, [items, mode]() -> json {
 		auto ret = json::object();
 		for(auto* item: items) {

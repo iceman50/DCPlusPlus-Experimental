@@ -73,6 +73,11 @@ public:
 	virtual void emulateCommand(const string& cmd) = 0;
 	virtual void send(const AdcCommand& command) = 0;
 
+	/** Whether the last connection was refused because the hub's certificate didn't have the expected keyprint. */
+	bool isKeyprintMismatch() const noexcept { return keyprintMismatch; }
+	/** The features the hub announced (ADC's four letter names); none for NMDC. */
+	virtual StringList getHubSupports() const { return StringList(); }
+
 	bool isConnected() const;
 	bool isSecure() const;
 	bool isTrusted() const;
@@ -192,6 +197,7 @@ protected:
 
 private:
 	std::atomic<uint64_t> lastActivity;
+	std::atomic<bool> keyprintMismatch { false };
 	bool setConnectionUrl(const string& hubURL, bool validateProtocol = true);
 	void setFailoverUrls(const StringList& urls);
 	bool advanceFailoverUrl();

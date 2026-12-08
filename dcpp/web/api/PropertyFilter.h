@@ -47,8 +47,10 @@ public:
 		METHOD_LAST
 	};
 
-	/** The longest regular expression accepted: the engine's worst cases grow with it. */
+	/** The longest regular expression or wildcard accepted: the worst cases grow with it. */
 	static constexpr size_t maxRegexLength = 256;
+	/** How much of a text a regular expression looks at. */
+	static constexpr size_t maxRegexText = 1024;
 
 	typedef std::function<std::string (int)> InfoFunction;
 	typedef std::function<double (int)> NumericFunction;
@@ -142,9 +144,12 @@ private:
 
 	/** The pattern as typed (without a comparison prefix), also given to custom matchers. */
 	StringMatch matcher;
-	/** For REGEX and WILDCARD. */
+	/** For REGEX. */
 	std::regex regex;
 	bool useRegex = false;
+	/** For WILDCARD, in lowercase. */
+	std::string wildcard;
+	bool useWildcard = false;
 	double numericMatcher = 0;
 
 	/** Hide matching items instead of showing them. */

@@ -44,6 +44,7 @@
 #include <dcpp/transfer/download/DownloadManager.h>
 #include <dcpp/transfer/upload/UploadManager.h>
 #include <dcpp/user/UserMatchManager.h>
+#include <dcpp/web/modules/ChatCache.h>
 #include <dcpp/core/timer/TimerManager.h>
 #include <dcpp/events/LogManager.h>
 #include <dcpp/hub/ClientManager.h>
@@ -625,7 +626,7 @@ TEST_F(webapi, the_clients_own_settings_are_read_checked_and_changed_by_key) {
 	EXPECT_FALSE(r.body[0].contains("help"));
 	EXPECT_EQ(4u, r.body[1]["options"].size());
 	EXPECT_FALSE(r.body[2]["options"].empty());
-	// A setting that AirDC++ has and this client doesn't is there, and says so.
+	// A setting this client doesn't have is there, and says so.
 	EXPECT_NE(string::npos, r.body[3]["help"].get<string>().find("no such setting"));
 	EXPECT_EQ("text", r.body[4]["type"]);
 	EXPECT_TRUE(r.body[4]["optional"].get<bool>());
@@ -657,6 +658,31 @@ TEST_F(webapi, the_clients_own_settings_are_read_checked_and_changed_by_key) {
 	EXPECT_EQ(204, r.status);
 	EXPECT_EQ(4321, SETTING(TCP_PORT));
 	EXPECT_EQ(static_cast<unsigned>(CoreSettings::EFFECT_CONNECTIVITY), effects.load());
+
+	// Sizes the client keeps in bytes are given in MiB; changing what is shared asks for a refresh.
+	effects = 0;
+	r = http(c, "POST", "/api/v1/settings/set", json({ { "share_max_size", 4096 }, { "share_follow_symlinks", true } }).dump(), bearer(admin));
+	EXPECT_EQ(204, r.status);
+	EXPECT_EQ(int64_t(4096) * 1024 * 1024, SETTING(SHARING_SKIPLIST_MAXSIZE));
+	EXPECT_TRUE(SETTING(FOLLOW_LINKS));
+	EXPECT_EQ(static_cast<unsigned>(CoreSettings::EFFECT_SHARE), effects.load());
+	SettingsManager::getInstance()->set(SettingsManager::SHARING_SKIPLIST_MAXSIZE, int64_t(1));
+	r = http(c, "POST", "/api/v1/settings/get", json({ { "keys", { "share_max_size" } } }).dump(), bearer(admin));
+	EXPECT_EQ(1, r.body["share_max_size"]);
+
+	// What automatic detection chose, which is kept apart from the settings typed in.
+	SettingsManager::getInstance()->set(SettingsManager::EXTERNAL_IP, "192.0.2.1");
+	SettingsManager::getInstance()->set(SettingsManager::AUTO_DETECT_CONNECTION, true);
+	ConnectivityManager::getInstance()->set(SettingsManager::EXTERNAL_IP, "192.0.2.2");
+	const auto address = [&](const string& mode) {
+		auto got = http(c, "POST", "/api/v1/settings/get", json({ { "keys", { "connection_ip_v4" } }, { "value_mode", mode } }).dump(), bearer(admin));
+		return got.body.value("connection_ip_v4", string());
+	};
+	EXPECT_EQ("192.0.2.2", address("current"));
+	EXPECT_EQ("192.0.2.2", address("force_auto"));
+	EXPECT_EQ("192.0.2.1", address("force_manual"));
+	SettingsManager::getInstance()->set(SettingsManager::AUTO_DETECT_CONNECTION, false);
+	EXPECT_EQ("192.0.2.1", address("current"));
 
 	// Back to the defaults.
 	r = http(c, "POST", "/api/v1/settings/reset", json({ { "keys", { "nick", "upload_slots", "tcp_port" } } }).dump(), bearer(admin));
@@ -820,6 +846,34 @@ TEST_F(webapi, sessions_end_with_their_users_and_by_timeout) {
 	EXPECT_EQ(1000, (static_cast<uint8_t>(f.payload[0]) << 8) | static_cast<uint8_t>(f.payload[1]));
 }
 
+TEST_F(webapi, asking_twice_for_a_restart_does_not_lock_the_server_up) {
+	startServer();
+	const auto auth = bearer(token());
+
+	WebClient c;
+	ASSERT_TRUE(c.open(port, false));
+	EXPECT_EQ(204, http(c, "POST", "/api/v1/system/restart_web", string(), auth).status);
+	// A double click: the first restart hasn't happened yet.
+	EXPECT_EQ(503, http(c, "POST", "/api/v1/system/restart_web", string(), auth).status);
+
+	// The sessions end with the old server; the new one lets people in again.
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	ASSERT_TRUE(waitUntil([this] {
+		WebClient again;
+		return again.open(port, false) && login(again).status == 200;
+	}));
+
+	// And can be restarted again.
+	WebClient d;
+	ASSERT_TRUE(d.open(port, false));
+	EXPECT_EQ(204, http(d, "POST", "/api/v1/system/restart_web", string(), bearer(token())).status);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	ASSERT_TRUE(waitUntil([this] {
+		WebClient again;
+		return again.open(port, false) && login(again).status == 200;
+	}));
+}
+
 TEST_F(webapi, a_socket_that_never_logs_in_is_closed) {
 	startServer();
 	WebClient c;
@@ -970,6 +1024,94 @@ TEST_F(webapi, restart_keeps_working_and_stop_ends_sessions) {
 }
 
 #endif
+
+TEST_F(webapi, deeply_nested_json_is_refused_without_harm) {
+	startServer();
+	// As much as a stranger may send.
+	const string deep = string(30000, '[') + string(30000, ']');
+
+	// Before signing in, which is where a stranger could try it.
+	WebClient ws;
+	ASSERT_TRUE(ws.open(port, false));
+	ASSERT_TRUE(ws.upgrade("/api/v1/"));
+	ws.writeFrame(ws::OP_TEXT, "{\"callback_id\":1,\"method\":\"POST\",\"path\":\"sessions/authorize\",\"data\":" + deep + "}");
+	auto reply = wsRead(ws);
+	EXPECT_EQ(400, reply["code"]) << reply.dump();
+
+	WebClient c;
+	ASSERT_TRUE(c.open(port, false));
+	EXPECT_EQ(400, http(c, "POST", "/api/v1/sessions/authorize", deep).status);
+
+	// Brackets inside text don't count.
+	const auto bracketName = json({ { "username", string(1000, '[') + "\"{" }, { "password", "x" } }).dump();
+	EXPECT_EQ(401, http(c, "POST", "/api/v1/sessions/authorize", bracketName).status);
+
+	EXPECT_EQ(200, login(c).status);
+}
+
+TEST_F(webapi, only_signed_in_clients_may_send_much) {
+	startServer();
+	const auto admin = token();
+	const string large(WebServerManager::maxAnonymousSize + 1000, 'a');
+	const auto largeLogin = json({ { "username", large }, { "password", "x" } }).dump();
+
+	{
+		WebClient c;
+		ASSERT_TRUE(c.open(port, false));
+		EXPECT_EQ(413, http(c, "POST", "/api/v1/sessions/authorize", largeLogin).status);
+	}
+	{
+		WebClient c;
+		ASSERT_TRUE(c.open(port, false));
+		EXPECT_EQ(413, http(c, "POST", "/temp", large, bearer("not-a-token")).status);
+	}
+	{
+		WebClient c;
+		ASSERT_TRUE(c.open(port, false));
+		EXPECT_EQ(201, http(c, "POST", "/temp", large, bearer(admin) + "X-File-Name: a.bin\r\n").status);
+		// A signed in client's large request reaches the API.
+		const auto r = http(c, "POST", "/api/v1/sessions/authorize", largeLogin, bearer(admin));
+		EXPECT_NE(413, r.status);
+	}
+
+	WebClient ws;
+	ASSERT_TRUE(ws.open(port, false));
+	ASSERT_TRUE(ws.upgrade("/api/v1/"));
+	wsSend(ws, { { "callback_id", 1 }, { "method", "POST" }, { "path", "sessions/authorize" },
+		{ "data", { { "username", "admin" }, { "password", "secret-password" } } } });
+	ASSERT_EQ(200, wsRead(ws)["code"]);
+	wsSend(ws, { { "callback_id", 2 }, { "method", "GET" }, { "path", "system/system_info" }, { "data", { { "padding", large } } } });
+	EXPECT_EQ(200, wsRead(ws)["code"]);
+
+	// The same message from a stranger ends the connection.
+	WebClient stranger;
+	ASSERT_TRUE(stranger.open(port, false));
+	ASSERT_TRUE(stranger.upgrade("/api/v1/"));
+	wsSend(stranger, { { "callback_id", 1 }, { "method", "GET" }, { "path", "system/system_info" }, { "data", { { "padding", large } } } });
+	WebClient::Frame f;
+	ASSERT_TRUE(stranger.readFrame(f));
+	EXPECT_EQ(ws::OP_CLOSE, f.op);
+	ASSERT_GE(f.payload.size(), 2u);
+	EXPECT_EQ(1009, (static_cast<uint8_t>(f.payload[0]) << 8) | static_cast<uint8_t>(f.payload[1]));
+}
+
+TEST_F(webapi, stopping_does_not_wait_for_an_answer_that_never_comes) {
+	startServer();
+	const auto admin = token();
+	// What the program does while it closes: work for its window thread is thrown away.
+	std::atomic<bool> discarded { false };
+	manager().setCoreExecutor([&discarded](std::function<void ()>) { discarded = true; });
+
+	WebClient c;
+	ASSERT_TRUE(c.open(port, false));
+	c.write("GET /api/v1/favorite_directories HTTP/1.1\r\nHost: 127.0.0.1\r\n" + bearer(admin) + "\r\n");
+	ASSERT_TRUE(waitUntil([&] { return discarded.load(); }));
+
+	const auto start = clock_type::now();
+	manager().stop();
+	EXPECT_LT(std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - start).count(), 15);
+	manager().setCoreExecutor(nullptr);
+}
 
 TEST_F(webapi, events_log_messages_counts_and_events) {
 	addUser("viewer", "viewer-password", { "events_view" });
@@ -1757,11 +1899,59 @@ TEST_F(webhubs, connectivity_status_and_the_users_module) {
 	EXPECT_EQ("dchub://127.0.0.1:1", hinted["data"]["hub_url"]);
 	EXPECT_EQ(404, s.call("POST", "users/search_hinted_user", { { "user", { { "cid", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" } } } })["code"]);
 
-	// Ignoring is by rules in this client.
+	// The ignore list is the user match definitions made to ignore one user.
+	ASSERT_EQ(204, s.call("POST", "users/listeners/ignored_user_added")["code"]);
+	ASSERT_EQ(204, s.call("POST", "users/listeners/ignored_user_removed")["code"]);
 	auto ignores = s.call("GET", "users/ignores");
 	ASSERT_EQ(200, ignores["code"]);
 	EXPECT_TRUE(ignores["data"].empty());
-	EXPECT_EQ(501, s.call("POST", "users/ignores/" + cid)["code"]);
+	EXPECT_EQ(404, s.call("DELETE", "users/ignores/" + cid)["code"]);
+	EXPECT_EQ(404, s.call("POST", "users/ignores/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")["code"]);
+
+	ASSERT_EQ(204, s.call("POST", "users/ignores/" + cid)["code"]);
+	auto ignoredEvent = s.event("ignored_user_added");
+	ASSERT_FALSE(ignoredEvent.is_null());
+	EXPECT_EQ(cid, ignoredEvent["data"]["cid"]);
+	ignores = s.call("GET", "users/ignores");
+	ASSERT_EQ(1u, ignores["data"].size());
+	EXPECT_EQ(cid, ignores["data"][0]["user"]["cid"]);
+	EXPECT_EQ(0, ignores["data"][0]["ignored_messages"]);
+	const auto flagged = [&] {
+		const auto flags = s.call("GET", "users/" + cid)["data"]["flags"];
+		return std::find(flags.begin(), flags.end(), "ignored") != flags.end();
+	};
+	EXPECT_TRUE(flagged());
+	// Ignoring again doesn't add a second entry.
+	ASSERT_EQ(204, s.call("POST", "users/ignores/" + cid)["code"]);
+	EXPECT_EQ(1u, s.call("GET", "users/ignores")["data"].size());
+
+	ASSERT_EQ(204, s.call("DELETE", "users/ignores/" + cid)["code"]);
+	// A connected hub matches its users again; this one isn't, so the user is told about once more.
+	client->emulateCommand("$MyINFO $ALL [DE]alice some description<DCPP V:1.0,M:A,H:1/0/0,S:3>$ $LAN(T3)\x01$$1234567$");
+	auto unignoredEvent = s.event("ignored_user_removed");
+	ASSERT_FALSE(unignoredEvent.is_null());
+	EXPECT_EQ(cid, unignoredEvent["data"]["cid"]);
+	EXPECT_TRUE(s.call("GET", "users/ignores")["data"].empty());
+	EXPECT_FALSE(flagged());
+
+	// A definition made at the computer shows up too, and one the person wrote is left alone.
+	{
+		UserMatch own;
+		own.name = "own rule";
+		own.setFlag(UserMatch::IGNORE_CHAT);
+		UserMatch::Rule rule;
+		rule.field = UserMatch::Rule::CID;
+		rule.pattern = cid;
+		rule.setMethod(UserMatch::Rule::EXACT);
+		own.addRule(std::move(rule));
+		auto list = UserMatchManager::getInstance()->getList();
+		list.push_back(std::move(own));
+		UserMatchManager::getInstance()->setList(std::move(list));
+	}
+	EXPECT_TRUE(s.call("GET", "users/ignores")["data"].empty());
+	EXPECT_EQ(404, s.call("DELETE", "users/ignores/" + cid)["code"]);
+	EXPECT_EQ(1u, UserMatchManager::getInstance()->getList().size());
+	UserMatchManager::getInstance()->setList({ });
 
 	EXPECT_EQ(200, s.call("POST", "users/slots/" + cid, { { "hub_url", "dchub://127.0.0.1:1" } })["code"]);
 
@@ -1780,6 +1970,135 @@ TEST_F(webhubs, connectivity_status_and_the_users_module) {
 	EXPECT_EQ(403, http(h, "GET", "/api/v1/connectivity/status", "", bearer(viewer)).status);
 
 	ClientManager::getInstance()->putClient(client);
+}
+
+TEST(webchat, text_from_a_hub_is_kept_within_bounds) {
+	// A message built to be slow or large: thousands of links and mentions.
+	string text;
+	while(text.size() < 300 * 1024) {
+		text += "http://example.com/\xc3\xa9 me ";
+	}
+
+	ChatCache cache;
+	const auto message = cache.addChat(text, json(), json(), json(), false, true, 0, "me", false);
+	EXPECT_LE(message->text.size(), 64u * 1024 + 3);
+	EXPECT_EQ("...", message->text.substr(message->text.size() - 3));
+	EXPECT_LE(message->highlights.size(), 120u);
+	EXPECT_TRUE(message->hasMention);
+	// The cut doesn't split a character, so the text is still valid UTF-8.
+	EXPECT_NO_THROW(json(message->text).dump());
+}
+
+TEST(webchat, release_names_and_magnet_links_are_highlighted) {
+	const auto releases = [](const string& text) {
+		std::vector<string> found;
+		for(const auto& h: ChatCache::parseHighlights(text, string())) {
+			if(h.tag == "release") {
+				EXPECT_EQ(ChatHighlight::LINK_TEXT, h.type);
+				EXPECT_EQ(h.text, text.substr(h.start, h.end - h.start));
+				found.push_back(h.text);
+			}
+		}
+		return found;
+	};
+
+	using List = std::vector<string>;
+	EXPECT_EQ(List({ "Some.Title.2024.720p-GROUP" }), releases("Some.Title.2024.720p-GROUP"));
+	EXPECT_EQ(List({ "Some.Title.2024.720p-GROUP" }), releases("get Some.Title.2024.720p-GROUP, now"));
+	EXPECT_EQ(List({ "Some_Title-GRP" }), releases("Some_Title-GRP"));
+	EXPECT_EQ(List({ "Artist-Album-2024-GRP" }), releases("new: Artist-Album-2024-GRP! ok"));
+	EXPECT_EQ(List({ "A.B-cd", "C.D-ef" }), releases("A.B-cd and C.D-ef"));
+	// Not releases: ordinary words, no capital, no group, a dash without a year, too long.
+	EXPECT_EQ(List(), releases("a well-known e-mail address, e.g. this-one"));
+	EXPECT_EQ(List(), releases("some.title.2024-group"));
+	EXPECT_EQ(List(), releases("Some.Title.2024"));
+	EXPECT_EQ(List(), releases("Some.Title-G"));
+	EXPECT_EQ(List(), releases("Wi-Fi-AB"));
+	EXPECT_EQ(List(), releases("Title.-GRP"));
+	EXPECT_EQ(List(), releases("A." + string(300, 'b') + "-GRP"));
+	// At the end of the text nothing may follow the name.
+	EXPECT_EQ(List(), releases("Some.Title.2024-GRP!"));
+	// Text from anyone: long runs of the characters the rule is made of are handled at once.
+	string hostile;
+	for(int i = 0; i < 20000; ++i) {
+		hostile += "A-1111.";
+	}
+	EXPECT_EQ(List(), releases(hostile));
+	// A name inside a link belongs to the link.
+	EXPECT_EQ(List(), releases("http://example.com/Some.Title.2024-GRP"));
+
+	const auto tth = string("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+	const auto highlights = ChatCache::parseHighlights("magnet:?xt=urn:tree:tiger:" + tth + "&xl=5&dn=song.mp3 yes", string());
+	ASSERT_EQ(1u, highlights.size());
+	EXPECT_EQ("magnet", highlights[0].tag);
+	EXPECT_EQ(tth, highlights[0].tth);
+	EXPECT_EQ("song.mp3", highlights[0].fileName);
+	const auto serialized = ChatCache::serializeHighlight(highlights[0]);
+	EXPECT_EQ("audio", serialized["content_type"]);
+	EXPECT_TRUE(serialized["dupe"].is_null());
+}
+
+TEST_F(webhubs, the_away_state_tells_idling_from_a_choice) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+	ASSERT_EQ(204, s.call("POST", "system/listeners/away_state")["code"]);
+	EXPECT_EQ("off", s.call("GET", "system/away")["data"]["id"]);
+
+	// What the main window does when the computer is left alone, and when somebody comes back.
+	Util::setIdleAway(true);
+	TimerManager::getInstance()->fire(TimerManagerListener::Second(), 1000);
+	auto changed = s.event("away_state");
+	ASSERT_FALSE(changed.is_null());
+	EXPECT_EQ("idle", changed["data"]["id"]);
+	Util::setIdleAway(false);
+	TimerManager::getInstance()->fire(TimerManagerListener::Second(), 2000);
+	changed = s.event("away_state");
+	ASSERT_FALSE(changed.is_null());
+	EXPECT_EQ("off", changed["data"]["id"]);
+
+	// A choice made while idle stays when somebody comes back.
+	Util::setIdleAway(true);
+	EXPECT_EQ("manual", s.call("POST", "system/away", { { "away", true } })["data"]["id"]);
+	Util::setIdleAway(false);
+	EXPECT_EQ("manual", s.call("GET", "system/away")["data"]["id"]);
+	EXPECT_EQ("off", s.call("POST", "system/away", { { "away", false } })["data"]["id"]);
+	EXPECT_FALSE(Util::getAway());
+}
+
+TEST_F(webhubs, the_features_an_adc_hub_announces_are_listed) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	// A hub that gets as far as telling its name.
+	Socket listener(Socket::TYPE_TCP);
+	listener.setV4only(true);
+	listener.setLocalIp4("127.0.0.1");
+	const auto hubPort = listener.listen("0");
+	auto* client = ClientManager::getInstance()->getClient("adc://127.0.0.1:" + hubPort);
+	// The hub has to go before the managers do, whatever way the test ends.
+	std::shared_ptr<void> opened(nullptr, [client](void*) { ClientManager::getInstance()->putClient(client); });
+	client->connect();
+	ASSERT_TRUE(listener.wait(5000, true, false).first);
+	Socket hub(Socket::TYPE_TCP);
+	hub.accept(listener);
+	char buffer[1024];
+	ASSERT_TRUE(hub.wait(5000, true, false).first);
+	ASSERT_GT(hub.read(buffer, sizeof(buffer)), 0);
+
+	// A later command can take a feature back.
+	const string lines = "ISUP ADBASE ADTIGR ADPING\n" "ISID AAAB\n" "ISUP RMPING ADUCMD\n" "IINF CT32 NITest\\sHub\n";
+	hub.writeAll(lines.data(), static_cast<int>(lines.size()), 5000);
+
+	const string path = "hubs/" + std::to_string(client->getUniqueId());
+	EXPECT_TRUE(waitUntil([&] {
+		auto got = s.call("GET", path);
+		return got["code"] == 200 && got["data"]["identity"]["name"] == "Test Hub";
+	}));
+	EXPECT_EQ(json({ "BASE", "TIGR", "UCMD" }), s.call("GET", path)["data"]["identity"]["supports"]);
 }
 
 TEST_F(webhubs, histories_remember_strings_and_recent_sessions) {
@@ -2183,6 +2502,77 @@ TEST_F(webhubs, transfers_follow_the_connections) {
 	ClientManager::getInstance()->putClient(client);
 }
 
+// A refresh of one folder replaces what it had; it used to add every file again under a new name.
+TEST_F(webhubs, refreshing_a_shared_folder_does_not_duplicate_its_files) {
+	startServer();
+	WsClient s;
+	ASSERT_TRUE(s.open(port));
+	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
+
+	// Two folders shared under one name, and one under its own.
+	const auto write = [&](const char* folder, const char* name, const char* data) {
+		std::filesystem::create_directories(base / folder / "sub");
+		std::ofstream(base / folder / "sub" / name) << data;
+		return (base / folder).u8string() + PATH_SEPARATOR;
+	};
+	const string one = write("one", "a.txt", "first");
+	const string two = write("two", "b.txt", "second file");
+	const string three = write("three", "c.txt", "the third file");
+	ASSERT_EQ(200, s.call("POST", "share_roots", { { "path", one }, { "virtual_name", "Both" } })["code"]);
+	ASSERT_EQ(200, s.call("POST", "share_roots", { { "path", two }, { "virtual_name", "Both" } })["code"]);
+	ASSERT_EQ(200, s.call("POST", "share_roots", { { "path", three }, { "virtual_name", "Alone" } })["code"]);
+
+	// The names of the files in the own file list, once it has the wanted number of them.
+	const auto listed = [&](size_t wanted) {
+		std::set<string> names;
+		waitUntil([&] {
+			names.clear();
+			size_t count = 0;
+			auto own = s.call("POST", "filelists/self", json::object());
+			if(own["code"] != 200) {
+				return false;
+			}
+			const string path = "filelists/" + own["data"]["id"].get<string>();
+			waitUntil([&] { return s.call("GET", path)["data"]["state"]["id"] == "loaded"; }, 10000);
+			for(const char* folder: { "/Both/sub/", "/Alone/sub/" }) {
+				if(s.call("POST", path + "/directory", { { "list_path", folder } })["code"] != 204) {
+					continue;
+				}
+				waitUntil([&] { return s.call("GET", path)["data"]["location"]["path"] == folder; });
+				auto items = s.call("GET", path + "/items/0/50")["data"]["items"];
+				for(const auto& item: items) {
+					names.insert(item["name"].get<string>());
+					++count;
+				}
+			}
+			s.call("DELETE", path);
+			return count == wanted && s.call("GET", "share/refresh/tasks")["data"].empty();
+		}, 20000);
+		return names;
+	};
+
+	const auto refresh = [&](const string& path) {
+		EXPECT_EQ(200, s.call("POST", "share/refresh/paths", { { "paths", json::array({ path }) } })["code"]);
+		EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/refresh/tasks")["data"].empty() && !ShareManager::getInstance()->hasPendingDirectories(); }, 10000));
+	};
+
+	EXPECT_TRUE(waitUntil([&] { return !ShareManager::getInstance()->hasPendingDirectories(); }, 10000));
+	// The list can be cached while the files are hashed; a refresh rebuilds it.
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/stats")["data"]["total_size"] == 30; }, 10000));
+	refresh(one);
+	refresh(one);
+	refresh(three);
+	EXPECT_EQ((std::set<string> { "a.txt", "b.txt", "c.txt" }), listed(3));
+
+	// What was added or deleted shows up.
+	std::filesystem::remove(base / "one" / "sub" / "a.txt");
+	write("one", "d.txt", "a new one");
+	refresh(one);
+	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/stats")["data"]["total_size"] == 34; }, 10000));
+	refresh(two);
+	EXPECT_EQ((std::set<string> { "b.txt", "c.txt", "d.txt" }), listed(3));
+}
+
 TEST_F(webhubs, share_roots_profiles_and_lookups) {
 	addUser("viewer", "viewer-password", { "share_view" });
 	startServer();
@@ -2334,6 +2724,31 @@ TEST_F(webhubs, share_roots_profiles_and_lookups) {
 	EXPECT_EQ(400, s.call("DELETE", "share/refresh/tasks/12")["code"]);
 	EXPECT_TRUE(waitUntil([&] { return !s.call("GET", "share_roots/" + id)["data"]["status"]["id"].is_null() && s.call("GET", "share_roots/" + id)["data"]["status"]["id"] == "normal"; }));
 	EXPECT_TRUE(waitUntil([&] { return s.call("GET", "share/refresh/tasks")["data"].empty(); }));
+	// A finished download whose file is in the share reads as shared; one outside it as completed.
+	{
+		const auto finish = [&](const string& directory) {
+			auto added = s.call("POST", "queue/bundles/file", { { "target_directory", directory }, { "target_name", "copy.mp3" }, { "size", 10 }, { "tth", tth } });
+			EXPECT_EQ(200, added["code"]) << added.dump();
+			const string path = "queue/bundles/" + std::to_string(added["data"]["id"].get<int>());
+			const string target = s.call("GET", path)["data"]["target"];
+			QueueManager::getInstance()->lockedOperation([&](const QueueItem::StringMap& queue) {
+				auto name = target;
+				auto i = queue.find(&name);
+				ASSERT_TRUE(i != queue.end());
+				QueueManager::getInstance()->fire(QueueManagerListener::Finished(), i->second, Util::getFilePath(target), 0);
+				QueueManager::getInstance()->fire(QueueManagerListener::Removed(), i->second);
+			});
+			EXPECT_TRUE(waitUntil([&] { return s.call("GET", path)["data"]["status"]["completed"] == true; }));
+			return path;
+		};
+
+		const auto outside = finish((base / "elsewhere").u8string());
+		const auto inside = finish(musicPath);
+		TimerManager::getInstance()->fire(TimerManagerListener::Second(), 100000);
+		EXPECT_TRUE(waitUntil([&] { return s.call("GET", inside)["data"]["status"]["id"] == "shared"; }));
+		EXPECT_EQ("Shared", s.call("GET", inside)["data"]["status"]["str"]);
+		EXPECT_EQ("completed", s.call("GET", outside)["data"]["status"]["id"]);
+	}
 	// With no refresh running there is nothing to stop (the stopping itself is tested with the share).
 	EXPECT_EQ(204, s.call("DELETE", "share/refresh")["code"]);
 	EXPECT_EQ(400, s.call("DELETE", "share/refresh/tasks/" + std::to_string(completed["data"]["task"]["id"].get<int>()))["code"]);
@@ -2372,6 +2787,20 @@ TEST_F(webhubs, share_roots_profiles_and_lookups) {
 		FavoriteManager::getInstance()->removeFavorite(FavoriteManager::getInstance()->getFavoriteHubEntry("dchub://profile.example.invalid:411"));
 		EXPECT_EQ(1u, s.call("GET", "share_profiles")["data"].size());
 		EXPECT_EQ(404, s.call("GET", "share_profiles/" + std::to_string(customId))["code"]);
+	}
+
+	// The own file list holds everything that is shared.
+	{
+		auto own = s.call("POST", "filelists/self", json::object());
+		ASSERT_EQ(200, own["code"]) << own.dump();
+		const string ownPath = "filelists/" + own["data"]["id"].get<string>();
+		EXPECT_TRUE(waitUntil([&] { return s.call("GET", ownPath)["data"]["state"]["id"] == "loaded"; }, 10000));
+		EXPECT_EQ(2, s.call("GET", ownPath)["data"]["total_files"]);
+		EXPECT_EQ(19, s.call("GET", ownPath)["data"]["total_size"]);
+		auto items = s.call("GET", ownPath + "/items/0/10");
+		ASSERT_EQ(1u, items["data"]["items"].size()) << items.dump();
+		EXPECT_EQ("Stuff", items["data"]["items"][0]["name"]);
+		EXPECT_EQ(204, s.call("DELETE", ownPath)["code"]);
 	}
 
 	// Rename, then remove
@@ -2622,9 +3051,11 @@ TEST_F(webhubs, search_instances_queries_results_and_types) {
 	EXPECT_EQ(1u, s.call("GET", "search")["data"].size());
 	EXPECT_EQ(200, s.call("GET", path)["code"]);
 	EXPECT_EQ(404, s.call("GET", "search/99999")["code"]);
-	for(auto name: { "search_result_added", "search_result_updated", "search_user_result", "search_hub_searches_queued", "search_hub_searches_sent" }) {
+	for(auto name: { "search_result_updated", "search_user_result", "search_hub_searches_queued", "search_hub_searches_sent" }) {
 		ASSERT_EQ(204, s.call("POST", path + "/listeners/" + name)["code"]);
 	}
+	// Asked for on the module, an event comes from every search.
+	ASSERT_EQ(204, s.call("POST", "search/listeners/search_result_added")["code"]);
 
 	// Searches need something to look for, and hubs to look in.
 	EXPECT_EQ(400, s.call("POST", path + "/hub_search", { { "query", { { "file_type", "any" } } } })["code"]);
@@ -2926,7 +3357,7 @@ TEST_F(webhubs, filelists_are_opened_browsed_downloaded_from_and_closed) {
 	WsClient s;
 	ASSERT_TRUE(s.open(port));
 	ASSERT_EQ(200, s.call("POST", "sessions/authorize", { { "username", "admin" }, { "password", "secret-password" } })["code"]);
-	for(auto name: { "filelist_created", "filelist_removed", "filelist_directory_download_added", "filelist_directory_download_removed", "filelist_directory_download_processed" }) {
+	for(auto name: { "filelist_created", "filelist_removed", "filelist_directory_download_added", "filelist_directory_download_removed", "filelist_directory_download_processed", "filelist_updated" }) {
 		ASSERT_EQ(204, s.call("POST", string("filelists/listeners/") + name)["code"]);
 	}
 
@@ -2957,7 +3388,6 @@ TEST_F(webhubs, filelists_are_opened_browsed_downloaded_from_and_closed) {
 	EXPECT_EQ(id, s.event("filelist_created")["data"]["id"]);
 	EXPECT_EQ(409, s.call("POST", "filelists", { { "user", aliceJson } })["code"]);
 	EXPECT_EQ(503, s.call("GET", path + "/items/0/10")["code"]);
-	ASSERT_EQ(204, s.call("POST", path + "/listeners/filelist_updated")["code"]);
 
 	// The list arrives: write the file the queue would have downloaded
 	const string tthA = testTTH('A'), tthB = testTTH('B'), tthC = testTTH('C');

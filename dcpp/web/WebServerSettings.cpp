@@ -212,6 +212,9 @@ void WebServerSettings::save() {
 		return;
 	}
 
+	// Held from taking the copy to writing it: of two saves at once the newer one must be written last.
+	std::lock_guard<std::mutex> writing(saveMutex);
+
 	json settings = json::object();
 	for(const auto& i: items) {
 		if(i && !i->isDefault()) {

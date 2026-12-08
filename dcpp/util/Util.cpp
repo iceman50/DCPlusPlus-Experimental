@@ -64,6 +64,7 @@ wstring Util::emptyStringW;
 tstring Util::emptyStringT;
 
 uint8_t Util::away = 0;
+bool Util::idleAway = false;
 string Util::awayMsg;
 time_t Util::awayTime;
 
@@ -1374,11 +1375,21 @@ void Util::decAway() {
 }
 
 void Util::setAway(bool b) {
+	// A choice replaces the automatic state: coming back to the computer doesn't undo it.
+	idleAway = false;
 	setAwayCounter(b ? (away + 1) : 0);
 }
 
 void Util::switchAway() {
 	setAway(!getAway());
+}
+
+void Util::setIdleAway(bool idle) {
+	if(idle == idleAway) {
+		return;
+	}
+	idleAway = idle;
+	idle ? incAway() : decAway();
 }
 
 void Util::setAwayCounter(uint8_t i) {

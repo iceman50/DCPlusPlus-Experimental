@@ -292,7 +292,7 @@ void WebServer::Connection::respondError(int status, const string& message, cons
 
 void WebServer::Connection::serveHttp(string& pending) {
 	const auto& limits = server.limits;
-	HttpParser parser(HttpParser::Limits(), [this](const HttpRequest& r) { return server.handler.maxBodySize(r); });
+	HttpParser parser(HttpParser::Limits(), [this](const HttpRequest& r) { return server.handler.maxBodySize(r, info()); });
 	std::vector<char> buf(16 * 1024);
 	bool firstRequest = true;
 
@@ -447,7 +447,13 @@ void WebServer::Connection::serveWebSocket(string& pending, const HttpRequest& r
 	try {
 		for(;;) {
 			ws::Event e;
-			while(reader.next(e)) {
+			for(;;) {
+				// Asked for each message: signing in raises the limit while the socket is open.
+				const auto messageLimit = socket->maxMessage();
+				reader.setMaxMessage(messageLimit == 0 ? limits.maxWebSocketMessage : std::min(messageLimit, limits.maxWebSocketMessage));
+				if(!reader.next(e)) {
+					break;
+				}
 				switch(e.type) {
 				case ws::Event::Type::Text:
 					server.handler.webSocketMessage(socket, e.data);
@@ -577,8 +583,9 @@ protected:
 	int run() override {
 		while(!die) {
 			try {
+				// Every time round: with new connections always waiting, finished threads would pile up.
+				server.reap(false);
 				if(!sock.wait(pollMs, true, false).first) {
-					server.reap(false);
 					continue;
 				}
 

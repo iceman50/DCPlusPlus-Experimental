@@ -1,3 +1,4 @@
+// Copyright (C) 2026 iceman50
 // What the whole page knows: the open hubs, the private chats and the transfer speeds.
 // Views ask to be told about changes with watch().
 

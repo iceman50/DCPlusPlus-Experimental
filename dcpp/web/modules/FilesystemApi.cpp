@@ -21,6 +21,8 @@
 #include <dcpp/core/io/File.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/util/text/Text.h>
+#include <dcpp/web/api/Session.h>
+#include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/FileTypeUtils.h>
 
 #include <algorithm>
@@ -191,10 +193,14 @@ int FilesystemApi::handlePostDirectory(ApiRequest& request) {
 int FilesystemApi::handleGetDiskInfo(ApiRequest& request) {
 	const auto paths = JsonUtil::getField<std::vector<std::string>>("paths", request.getRequestBody(), false);
 
+	const bool mayBrowse = request.getSession()->getUser()->hasPermission(Access::FILESYSTEM_VIEW);
+
 	auto list = json::array();
 	for(const auto& path: paths) {
 		int64_t freeSpace = 0, totalSpace = 0;
-		freeAndTotalSpace(path, freeSpace, totalSpace);
+		if(mayBrowse || !isNetworkPath(path)) {
+			freeAndTotalSpace(path, freeSpace, totalSpace);
+		}
 		list.push_back({ { "path", path }, { "free_space", freeSpace }, { "total_space", totalSpace } });
 	}
 

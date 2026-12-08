@@ -1,3 +1,4 @@
+// Copyright (C) 2026 iceman50
 // Small helpers. Everything that comes from other users is put into the page as text, never as markup.
 
 export function h(tag, props, ...children) {
@@ -51,6 +52,20 @@ export function formatBytes(bytes) {
 }
 
 export const formatSpeed = bytes => `${formatBytes(bytes || 0)}/s`;
+
+export function formatDuration(seconds) {
+	if(!(seconds > 0)) {
+		return '';
+	}
+	const minutes = Math.floor(seconds / 60);
+	if(minutes >= 60) {
+		return `${Math.floor(minutes / 60)} h ${minutes % 60} min left`;
+	}
+	return minutes ? `${minutes} min left` : `${seconds} s left`;
+}
+
+// A control with its name above it.
+export const field = (text, control) => h('label', { class: 'field' }, text, control);
 
 export function formatTime(seconds) {
 	const date = new Date(seconds * 1000);

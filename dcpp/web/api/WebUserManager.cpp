@@ -208,6 +208,9 @@ void WebUserManager::save() {
 		return;
 	}
 
+	// Held from taking the copy to writing it: of two saves at once the newer one must be written last.
+	std::lock_guard<std::mutex> writing(saveMutex);
+
 	json usersJson = json::array();
 	json tokensJson = json::array();
 	{
@@ -401,6 +404,12 @@ std::string WebUserManager::createRefreshToken(const WebUserPtr& user) {
 
 	{
 		std::unique_lock<std::shared_mutex> l(cs);
+
+		// Nothing is kept for an account removed meanwhile: after a restart the token would sign in a new account of the same name.
+		auto u = users.find(user->getUserName());
+		if(u == users.end() || u->second != user) {
+			return token;
+		}
 
 		// A client that logs in again and again doesn't keep every token it was ever given.
 		std::vector<std::map<std::string, TokenInfo>::iterator> own;
@@ -601,13 +610,14 @@ bool WebUserManager::removeUser(const std::string& userName) {
 		return false;
 	}
 
-	removeRefreshTokens(user);
-	removeUserSessions(user);
-
+	// The account goes first: a login that is being checked right now then finds no account to attach to.
 	{
 		std::unique_lock<std::shared_mutex> l(cs);
 		users.erase(userName);
 	}
+
+	removeRefreshTokens(user);
+	removeUserSessions(user);
 
 	setDirty();
 	fire(WebUserManagerListener::UserRemoved(), user);

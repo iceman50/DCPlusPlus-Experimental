@@ -21,7 +21,9 @@
 
 #include <dcpp/core/timer/TimerManager.h>
 #include <dcpp/util/Util.h>
+#include <dcpp/util/text/Text.h>
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace dcpp {
@@ -39,22 +41,64 @@ size_t findUnit(const std::string& pattern, const std::string& unit) {
 	return pattern.size() - unit.size();
 }
 
-// Turn a wildcard pattern ("*" any text, "?" any character) into a regular expression.
-std::string wildcardToRegex(const std::string& pattern) {
-	std::string ret;
-	for(char c: pattern) {
-		switch(c) {
-		case '*': ret += ".*"; break;
-		case '?': ret += '.'; break;
-		case '\\': case '^': case '$': case '.': case '|': case '+': case '(': case ')':
-		case '[': case ']': case '{': case '}':
-			ret += '\\';
-			ret += c;
-			break;
-		default: ret += c;
+// The position of the next UTF-8 character.
+size_t nextCharacter(const std::string& text, size_t pos) {
+	do {
+		++pos;
+	} while(pos < text.size() && (static_cast<unsigned char>(text[pos]) & 0xC0) == 0x80);
+	return pos;
+}
+
+// "*" is any text and "?" any one character; the pattern may match anywhere in the text. This is
+// not done with std::regex, which recurses once per character of text that others have sent.
+bool matchWildcard(const std::string& pattern, const std::string& text) {
+	size_t p = 0, t = 0;
+	size_t afterStar = 0, resume = 0;
+	while(p < pattern.size()) {
+		if(pattern[p] == '*') {
+			afterStar = ++p;
+			resume = t;
+		} else if(t < text.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
+			t = pattern[p] == '?' ? nextCharacter(text, t) : t + 1;
+			++p;
+		} else if(resume < text.size()) {
+			// Let the last "*" (or the start) cover one more character and try again.
+			p = afterStar;
+			t = resume = nextCharacter(text, resume);
+		} else {
+			return false;
 		}
 	}
-	return ret;
+	return true;
+}
+
+// A repeat count makes the engine copy what it covers that many times, and it walks the copies
+// recursively, so "(){30000}" would overflow the stack.
+bool repeatsTooMuch(const std::string& pattern) {
+	constexpr uint64_t limit = 4096;
+
+	uint64_t copies = 1;
+	for(size_t i = 0; i < pattern.size(); ++i) {
+		if(pattern[i] != '{') {
+			continue;
+		}
+
+		uint64_t count = 0, largest = 1;
+		for(++i; i < pattern.size() && pattern[i] != '}'; ++i) {
+			if(pattern[i] >= '0' && pattern[i] <= '9') {
+				count = std::min(count * 10 + (pattern[i] - '0'), limit + 1);
+				largest = std::max(largest, count);
+			} else {
+				count = 0;
+			}
+		}
+
+		copies *= largest;
+		if(copies * pattern.size() > limit) {
+			return true;
+		}
+	}
+	return false;
 }
 
 }
@@ -93,6 +137,7 @@ void PropertyFilter::prepare(const std::string& pattern, int method, int propert
 	}
 	currentFilterProperty = property;
 	useRegex = false;
+	useWildcard = false;
 
 	const bool anyProperty = property < 0 || property >= propertyCount;
 	const auto propertyType = anyProperty ? TYPE_TEXT : propertyTypes[property].filterType;
@@ -145,27 +190,39 @@ void PropertyFilter::prepareTextMatcher(int method) {
 		return;
 	}
 
+	if((method == REGEX || method == WILDCARD) && matcher.pattern.size() > maxRegexLength) {
+		matcher.pattern.clear();
+		throw std::invalid_argument("The pattern is too long");
+	}
+
 	switch(method) {
-	case REGEX:
-	case WILDCARD: {
-		if(matcher.pattern.size() > maxRegexLength) {
-			throw std::invalid_argument("The pattern is too long");
+	case REGEX: {
+		if(repeatsTooMuch(matcher.pattern)) {
+			matcher.pattern.clear();
+			throw std::invalid_argument("The pattern repeats too much");
 		}
 
+		auto flags = std::regex::ECMAScript;
+#ifdef __GLIBCXX__
+		// The default engine backtracks and recurses once per character: a long description sent
+		// by another user would overflow the stack. This one does neither, but it has no back
+		// references (they are refused here).
+		flags |= std::regex_constants::__polynomial;
+#endif
 		try {
-			if(method == REGEX) {
-				regex.assign(matcher.pattern);
-			} else {
-				regex.assign(wildcardToRegex(matcher.pattern), std::regex::icase);
-			}
+			regex.assign(matcher.pattern, flags);
 		} catch(const std::regex_error&) {
-			// Leave the filter matching nothing instead of something stale.
+			// Drop the pattern instead of keeping something stale.
 			matcher.pattern.clear();
 			throw std::invalid_argument("Invalid regular expression");
 		}
 		useRegex = true;
 		break;
 	}
+	case WILDCARD:
+		wildcard = Text::toLower(matcher.pattern);
+		useWildcard = true;
+		break;
 	case EXACT:
 		matcher.setMethod(StringMatch::EXACT);
 		matcher.prepare();
@@ -219,8 +276,17 @@ bool PropertyFilter::match(const NumericFunction& numericF, const InfoFunction& 
 }
 
 bool PropertyFilter::matchText(int property, const InfoFunction& infoF) const {
-	if(useRegex) {
+	if(useWildcard) {
 		const auto text = infoF(property);
+		return !text.empty() && matchWildcard(wildcard, Text::toLower(text));
+	}
+
+	if(useRegex) {
+		auto text = infoF(property);
+		if(text.size() > maxRegexText) {
+			// Matching takes time with the square of the length.
+			text.resize(maxRegexText);
+		}
 		if(text.empty()) {
 			return false;
 		}

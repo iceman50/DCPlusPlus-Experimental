@@ -64,6 +64,10 @@ public:
 		bool secure = false;
 		bool trusted = false;
 		std::string tlsInfo;
+		/** The hub's certificate didn't have the keyprint that was asked for. */
+		bool keyprintMismatch = false;
+		/** The features the hub announced. */
+		std::vector<std::string> supports;
 		bool showJoins = false;
 		bool favShowJoins = false;
 		bool mainChatNotify = false;

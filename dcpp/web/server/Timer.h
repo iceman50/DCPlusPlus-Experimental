@@ -82,8 +82,10 @@ private:
 
 class Timer : public std::enable_shared_from_this<Timer> {
 public:
-	~Timer();
-
+	/*
+	 * The destructor does nothing on purpose: the clock thread can hold the last reference while it holds the
+	 * service's lock. Whoever owns a callback's data calls stop(true) before letting go of it.
+	 */
 	Timer(const Timer&) = delete;
 	Timer& operator=(const Timer&) = delete;
 
@@ -91,7 +93,8 @@ public:
 	bool start(bool instantTick);
 	/**
 	 * Stop ticking. With permanent the timer can't be started again, and the call waits for a callback that
-	 * is running (unless it is made from that callback).
+	 * is running (unless it is made from that callback). A callback still waiting for a worker is not waited
+	 * for and will not be run.
 	 */
 	void stop(bool permanent);
 	bool isRunning() const;

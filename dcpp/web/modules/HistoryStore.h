@@ -98,6 +98,7 @@ private:
 	std::vector<Recent> recents[RECENT_LAST];
 
 	mutable std::mutex fileMutex;
+	std::mutex saveMutex;
 	std::string configPath;
 	LogF logF;
 	std::atomic<bool> dirty { false };

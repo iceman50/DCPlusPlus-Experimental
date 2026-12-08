@@ -453,6 +453,10 @@ public:
 	static void decAway();
 	static void setAway(bool b);
 	static void switchAway();
+	/** Away because the computer is idle, on top of being away by choice. */
+	static void setIdleAway(bool idle);
+	/** Whether idling is the only reason for being away. */
+	static bool isIdleAway() { return idleAway && away == 1; }
 
 	static string getAwayMessage();
 	static void setAwayMessage(const string& aMsg) { awayMsg = aMsg; }
@@ -471,6 +475,7 @@ private:
 	static string paths[PATH_LAST];
 
 	static uint8_t away; // in away mode when != 0.
+	static bool idleAway;
 	static string awayMsg;
 	static time_t awayTime;
 

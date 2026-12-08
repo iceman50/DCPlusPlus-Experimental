@@ -1,3 +1,4 @@
+// Copyright (C) 2026 iceman50
 // Private chats.
 
 import { api } from './api.js';

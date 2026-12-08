@@ -18,15 +18,19 @@
 #ifndef DCPLUSPLUS_DCPP_WEB_SYSTEM_API_H
 #define DCPLUSPLUS_DCPP_WEB_SYSTEM_API_H
 
+#include <dcpp/core/timer/TimerManager.h>
 #include <dcpp/web/api/ApiModule.h>
+
+#include <atomic>
 
 namespace dcpp {
 namespace web {
 
 /** "system": information about the client, the away state, and restarting the web server or the client. */
-class SystemApi : public SubscribableApiModule {
+class SystemApi : public SubscribableApiModule, private TimerManagerListener {
 public:
 	explicit SystemApi(Session* session);
+	~SystemApi() override;
 
 	/** What the login response and system/system_info tell a client about this installation. */
 	static json getSystemInfo();
@@ -39,6 +43,13 @@ private:
 	int handleRestartWeb(ApiRequest& request);
 	int handleShutdown(ApiRequest& request);
 	int handleGetSystemInfo(ApiRequest& request);
+
+	// The away state also changes at the computer (and by idling there), with nothing to announce it.
+	void on(TimerManagerListener::Second, uint64_t tick) noexcept override;
+	/** Tell the client when the state is not the one it was last told. */
+	void sendAwayChange();
+
+	std::atomic<int> awayState;
 };
 
 }

@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2011-2024 AirDC++ Project
  * Copyright (C) 2026 iceman50
  *
  * This program is free software; you can redistribute it and/or modify
@@ -264,9 +265,10 @@ int FilelistSessionApi::handleChangeDirectory(ApiRequest& request) {
 
 	if(entry->isPartial()) {
 		// The folder may have to be asked from the user: that is done where the queue is used.
-		return answerFromCore(request, [this, keep = request.getSession(), path, reload]() -> json {
+		// Not "this": the list, and this part of the module with it, may be closed before the work runs.
+		return answerFromCore(request, [keep = request.getSession(), service = &getService(), list = entry, path, reload]() -> json {
 			try {
-				if(!getService().changeDirectory(entry, path, reload)) {
+				if(!service->changeDirectory(list, path, reload)) {
 					throw RequestException(status::not_found, "The file list has no directory " + path);
 				}
 			} catch(const Exception& e) {
@@ -351,6 +353,7 @@ FilelistApi::FilelistApi(Session* s) : HookApiModule(s, Access::FILELISTS_VIEW, 
 	createSubscriptions({
 		"filelist_created",
 		"filelist_removed",
+		"filelist_updated",
 		"filelist_directory_download_added",
 		"filelist_directory_download_removed",
 		"filelist_directory_download_processed",

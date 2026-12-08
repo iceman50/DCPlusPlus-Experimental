@@ -97,6 +97,7 @@ public:
 	void setPrivateTransfer() noexcept { privateTransfer.store(true); }
 	bool isTrusted() const { return sock->isTrusted(); }
 	bool getExpiredCertificate(time_t& notAfter) const { return sock->getExpiredCertificate(notAfter); }
+	bool isKeyprintMismatch() const { return sock && sock->isKeyprintMismatch(); }
 	string getCipherName() const { return sock->getCipherName(); }
 	string getTlsInfo() const { return sock->getTlsInfo(); }
 	bool isPostQuantum() const { return sock && sock->isPostQuantum(); }

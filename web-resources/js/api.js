@@ -1,3 +1,4 @@
+// Copyright (C) 2026 iceman50
 // The connection to the web API: one WebSocket carries requests, answers and events.
 // A sign-in survives reloads of the tab; with "keep me signed in" it also survives the browser being closed.
 
@@ -120,6 +121,7 @@ class Api {
 
 	get(path) { return this.call('GET', path); }
 	post(path, data) { return this.call('POST', path, data); }
+	patch(path, data) { return this.call('PATCH', path, data); }
 	remove(path) { return this.call('DELETE', path); }
 
 	// Handlers stay over reconnects; the server's listeners have to be asked for again (see listen).

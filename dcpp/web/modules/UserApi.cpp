@@ -70,14 +70,25 @@ UserApi::UserApi(Session* s) : SubscribableApiModule(s, Access::ANY) {
 
 	handler(Access::SETTINGS_VIEW, METHOD_GET, { Param::exact("ignores") }, &UserApi::handleGetIgnores);
 	handler(Access::SETTINGS_EDIT, METHOD_POST, { Param::exact("ignores"), Param::base32("cid_param") }, &UserApi::handleIgnore);
-	handler(Access::SETTINGS_EDIT, METHOD_DELETE, { Param::exact("ignores"), Param::base32("cid_param") }, &UserApi::handleIgnore);
+	handler(Access::SETTINGS_EDIT, METHOD_DELETE, { Param::exact("ignores"), Param::base32("cid_param") }, &UserApi::handleUnignore);
 
 	handler(Access::SETTINGS_EDIT, METHOD_POST, { Param::exact("slots"), Param::base32("cid_param") }, &UserApi::handleGrantSlot);
 
 	ClientManager::getInstance()->addListener(this);
+	if(auto matches = UserMatchManager::getInstance()) {
+		// Not under ignoreMutex: the listener takes it while the list of listeners is locked.
+		matches->addListener(this);
+		std::lock_guard<std::mutex> l(ignoreMutex);
+		for(const auto& i: matches->getIgnoredUsers()) {
+			ignored.emplace(i.user->getCID(), i.user);
+		}
+	}
 }
 
 UserApi::~UserApi() {
+	if(auto matches = UserMatchManager::getInstance()) {
+		matches->removeListener(this);
+	}
 	ClientManager::getInstance()->removeListener(this);
 }
 
@@ -157,15 +168,86 @@ int UserApi::handleSearchHintedUser(ApiRequest& request) {
 	return status::ok;
 }
 
+// This client ignores people with user match definitions. The ones made to ignore one user are the
+// ignore list; definitions the person at the computer wrote or changed are left alone.
+
 int UserApi::handleGetIgnores(ApiRequest& request) {
-	// Ignoring is done by user match rules in this client, which don't name single users.
-	request.setResponseBody(json::array());
-	return status::ok;
+	return answerFromCore(request, []() -> json {
+		auto list = json::array();
+		for(const auto& i: UserMatchManager::getInstance()->getIgnoredUsers()) {
+			auto user = UserUtils::serializeUser(i.user);
+			if(!i.user->isOnline() && !i.nick.empty()) {
+				user["nicks"] = i.nick;
+			}
+			// Messages that were left out aren't counted.
+			list.push_back({ { "user", std::move(user) }, { "ignored_messages", 0 } });
+		}
+		return list;
+	});
 }
 
 int UserApi::handleIgnore(ApiRequest& request) {
-	request.setResponseErrorStr("Users are ignored with user match rules in this client");
-	return status::not_implemented;
+	auto user = ClientManager::getInstance()->findUser(CID(request.getStringParam("cid_param")));
+	if(!user) {
+		request.setResponseErrorStr("User not found");
+		return status::not_found;
+	}
+
+	return answerFromCore(request, [user]() -> json {
+		const auto hubs = ClientManager::getInstance()->getHubUrls(user->getCID());
+		if(hubs.empty()) {
+			throw RequestException(status::bad_request, "Only a user who is online can be ignored");
+		}
+
+		UserMatchManager::getInstance()->ignoreChat(HintedUser(user, hubs.front()), true);
+		ClientManager::getInstance()->updateUsers();
+		return json();
+	});
+}
+
+int UserApi::handleUnignore(ApiRequest& request) {
+	const CID cid(request.getStringParam("cid_param"));
+	return answerFromCore(request, [cid]() -> json {
+		if(!UserMatchManager::getInstance()->removeIgnore(cid)) {
+			throw RequestException(status::not_found, "The user isn't on the ignore list");
+		}
+		return json();
+	});
+}
+
+void UserApi::on(UserMatchManagerListener::ListChanged) noexcept {
+	std::vector<UserPtr> added, removed;
+	{
+		std::lock_guard<std::mutex> l(ignoreMutex);
+		std::map<CID, UserPtr> now;
+		for(const auto& i: UserMatchManager::getInstance()->getIgnoredUsers()) {
+			now.emplace(i.user->getCID(), i.user);
+		}
+		for(const auto& i: now) {
+			if(!ignored.count(i.first)) {
+				added.push_back(i.second);
+			}
+		}
+		for(const auto& i: ignored) {
+			if(!now.count(i.first)) {
+				removed.push_back(i.second);
+			}
+		}
+		ignored = std::move(now);
+	}
+
+	if(added.empty() && removed.empty()) {
+		return;
+	}
+
+	addAsyncTask([this, added, removed] {
+		for(const auto& user: added) {
+			maybeSend("ignored_user_added", [&] { return UserUtils::serializeUser(user); });
+		}
+		for(const auto& user: removed) {
+			maybeSend("ignored_user_removed", [&] { return UserUtils::serializeUser(user); });
+		}
+	});
 }
 
 int UserApi::handleGrantSlot(ApiRequest& request) {

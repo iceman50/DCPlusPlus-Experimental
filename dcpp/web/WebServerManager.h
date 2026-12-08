@@ -76,6 +76,10 @@ public:
 	static constexpr int socketAuthTimeoutSeconds = 60;
 	/** The largest body of an API request. */
 	static constexpr size_t maxApiBodySize = 8 * 1024 * 1024;
+	/** The largest body or WebSocket message taken from a client that hasn't signed in. */
+	static constexpr size_t maxAnonymousSize = 64 * 1024;
+	/** What may be held by WebSocket requests that wait for a thread, all clients together. */
+	static constexpr size_t maxQueuedRequestBytes = 64 * 1024 * 1024;
 
 	/** Where web-users.json and web-server.json are read and written (a folder, with a trailing separator). */
 	void setConfigDir(const std::string& dir);
@@ -196,7 +200,7 @@ private:
 	class ApplyThread;
 
 	// WebServerHandler
-	size_t maxBodySize(const HttpRequest& request) override;
+	size_t maxBodySize(const HttpRequest& request, const ConnectionInfo& info) override;
 	HttpResponse handleHttp(const HttpRequest& request, const ConnectionInfo& info) override;
 	bool acceptWebSocket(const HttpRequest& request, const ConnectionInfo& info, HttpResponse& refusal) override;
 	void webSocketOpened(const std::shared_ptr<WebSocketConnection>& socket, const HttpRequest& request) override;
@@ -237,6 +241,8 @@ private:
 	FilelistService filelists;
 	HookService hooks;
 	MenuService menus;
+	/** Before the pool: tasks it drops take their bytes off this. */
+	std::atomic<size_t> queuedRequestBytes { 0 };
 	TaskPool pool;
 	TimerService timers;
 	WebServer server;
@@ -248,6 +254,8 @@ private:
 	std::string plainPort, tlsPort;
 
 	std::atomic<bool> running { false };
+	/** Set while stop() runs, so that requests waiting for an answer give up. */
+	std::atomic<bool> stopping { false };
 	std::atomic<bool> timerAdded { false };
 	std::atomic<int> maintenanceCounter { 0 };
 	std::function<void ()> shutdownF;

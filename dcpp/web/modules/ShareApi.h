@@ -66,8 +66,8 @@ private:
 	static json serializeItem(const ShareManager::ShareItemInfo& item);
 	static json serializeTempShare(const ShareManager::TempShareInfo& item);
 	static json serializeTask(uint32_t id, bool full, bool running, bool canceled = false);
-	/** Answer a refresh request: queue the roots' scan on the core thread. */
-	json refreshReply(bool queued) const;
+	/** The answer to a refresh request. @param result "started", "queued" or "exists" (it was waiting already) */
+	json refreshReply(const std::string& result) const;
 
 	void on(ShareManagerListener::RefreshStarted, bool full) noexcept override;
 	void on(ShareManagerListener::RefreshCompleted) noexcept override;

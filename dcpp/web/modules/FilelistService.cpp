@@ -570,7 +570,8 @@ FilelistEntry::Ptr FilelistService::openOwn() {
 		throw Exception("The share is not available");
 	}
 
-	const auto path = sm->getListFile(Util::emptyString);
+	// Everything that is shared, not what the users of some hub get.
+	const auto path = sm->getOwnListFile();
 	if(path.empty()) {
 		throw Exception("The file list of the share is not available");
 	}
@@ -806,6 +807,10 @@ void FilelistService::processPartialList(const FilelistEntry::Ptr& entry, const 
 	if(!result.missing.empty() && !entry->hasRequest(result.missing)) {
 		// The folder that is wanted is not the one that came (it was chosen meanwhile): ask for it too.
 		server->runOnCore([this, entry, missing = result.missing] {
+			// Closed meanwhile (or the web server stopped): nobody would take the answer.
+			if(!running || find(entry->getId()) != entry) {
+				return;
+			}
 			try {
 				requestDirectory(entry, missing);
 			} catch(const std::exception& e) {
@@ -891,6 +896,7 @@ FilelistDirectoryDownload::Ptr FilelistService::addDirectoryDownload(const Hinte
 			qm->addDirectory(Util::toNmdcFile(path), user, targetDirectory, DownloadUtils::corePriority(priority));
 			waits = true;
 		}
+		download->asked = true;
 
 		if(!waits) {
 			download->state = FilelistDirectoryDownload::STATE_QUEUED;
@@ -939,7 +945,7 @@ void FilelistService::tick() {
 
 	// A folder that waits for a list is queued when the client has the list and no longer waits for it.
 	for(const auto& download: getDirectoryDownloads()) {
-		if(download->state != FilelistDirectoryDownload::STATE_PENDING) {
+		if(!download->asked || download->state != FilelistDirectoryDownload::STATE_PENDING) {
 			continue;
 		}
 

@@ -14,6 +14,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+
 #ifndef DCPLUSPLUS_DCPP_WEB_EXTENSION_API_H
 #define DCPLUSPLUS_DCPP_WEB_EXTENSION_API_H
 
@@ -23,7 +24,7 @@ namespace dcpp {
 namespace web {
 
 /**
- * "extensions": the extensions of AirDC++ run as scripts inside the client, which this client doesn't have.
+ * "extensions": extensions are scripts run inside the client, which this client doesn't have.
  * The module is here so clients that look at it find an empty list; installing one is refused. (Programs
  * that connect from outside use the hooks and the other modules without being registered as extensions.)
  */

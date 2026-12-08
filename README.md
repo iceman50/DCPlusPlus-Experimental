@@ -49,6 +49,9 @@ Several new protocol features are off by default or opt-in. Most of the new limi
 
 ### Interface
 
+- **Web server** (DC++ Experimental feature, off by default): control the client from a browser or a phone over HTTPS
+  with the built-in web interface, or from programs through its web API. The API is modeled on the
+  [AirDC++](https://airdcpp.net) Web API, with credit to the AirDC++ Project, but it is not an exact replica.
 - **Dark mode and themes:** a Windows 7-compatible dark theme that also follows the Windows setting and high-contrast mode. Ships with 31 themes, a theme editor for colors, fonts and text effects, and a theme selector on the main toolbar.
 - **Custom title bars and menus** in dark and custom appearances, with themed native dialogs and scrollbars.
 - **Emoticon and icon packs:** `.dcemo` and `.dcico` packages, with 3 emoticon packs and 5 icon packs bundled, including a dark icon set chosen automatically.
@@ -69,7 +72,7 @@ Several new protocol features are off by default or opt-in. Most of the new limi
 
 - Boost has been removed in favor of the C++ standard library.
 - The primary toolchain is MinGW-w64 13.2 (x64) with SCons. An experimental CMake build supports Visual Studio, and optional x86-64-v2/v3 targets are available.
-- Bundled libraries: OpenSSL 3.5.8, zlib 1.3.2, SQLite 3.53.4, Zstandard 1.5.7, md4c 0.6.0, libmaxminddb 1.14.1 and the gettext 1.0 runtime.
+- Bundled libraries: OpenSSL 3.5.8, zlib 1.3.2, SQLite 3.53.4, Zstandard 1.5.7, md4c 0.6.0, libmaxminddb 1.14.1, JSON for Modern C++ 3.12.0 and the gettext 1.0 runtime.
 - Tests live under `test/<component>` and use GoogleTest 1.18.0.
 
 ## Building

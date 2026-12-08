@@ -54,6 +54,10 @@ public:
 	bool secure() const noexcept { return isSecure; }
 	bool isOpen() const;
 
+	/** The largest message taken from the peer from here on; 0 for the server's limit. */
+	void setMaxMessage(size_t bytes) noexcept { messageLimit = bytes; }
+	size_t maxMessage() const noexcept { return messageLimit; }
+
 	/** Queue a text message (must be valid UTF-8). False when the socket is closed or the peer too slow. */
 	bool send(const string& text);
 
@@ -80,6 +84,7 @@ private:
 	const uint64_t connId;
 	const string remoteIp;
 	const bool isSecure;
+	std::atomic<size_t> messageLimit { 0 };
 
 	mutable std::mutex mutex;
 	std::deque<string> queue;
@@ -101,7 +106,7 @@ public:
 	virtual ~WebServerHandler() = default;
 
 	/** The largest body this request may carry; decided from the headers, before any of it is read. */
-	virtual size_t maxBodySize(const HttpRequest& request) = 0;
+	virtual size_t maxBodySize(const HttpRequest& request, const ConnectionInfo& info) = 0;
 
 	/** Answer an HTTP request. May block (the connection thread waits). */
 	virtual HttpResponse handleHttp(const HttpRequest& request, const ConnectionInfo& info) = 0;

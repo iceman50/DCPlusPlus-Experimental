@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2011-2024 AirDC++ Project
  * Copyright (C) 2026 iceman50
  *
  * This program is free software; you can redistribute it and/or modify
@@ -263,7 +264,7 @@ FavoriteHubUpdate FavoriteHubApi::readUpdate(const json& body) {
 
 int FavoriteHubApi::handleAddHub(ApiRequest& request) {
 	const auto update = readUpdate(request.getRequestBody());
-	return answerFromCore(request, [this, update]() -> json {
+	return answerFromCore(request, [this, keep = request.getSession(), update]() -> json {
 		return serialize(getService().add(update));
 	});
 }
@@ -271,14 +272,14 @@ int FavoriteHubApi::handleAddHub(ApiRequest& request) {
 int FavoriteHubApi::handleUpdateHub(ApiRequest& request) {
 	const auto id = static_cast<uint32_t>(request.getTokenParam());
 	const auto update = readUpdate(request.getRequestBody());
-	return answerFromCore(request, [this, id, update]() -> json {
+	return answerFromCore(request, [this, keep = request.getSession(), id, update]() -> json {
 		return serialize(getService().edit(id, update));
 	});
 }
 
 int FavoriteHubApi::handleRemoveHub(ApiRequest& request) {
 	const auto id = static_cast<uint32_t>(request.getTokenParam());
-	return answerFromCore(request, [this, id]() -> json {
+	return answerFromCore(request, [this, keep = request.getSession(), id]() -> json {
 		if(!getService().remove(id)) {
 			throw RequestException(status::not_found, "Favorite hub " + std::to_string(id) + " was not found");
 		}

@@ -1,3 +1,5 @@
+/* Copyright (C) 2026 iceman50 */
+
 :root {
 	--bg: #ffffff;
 	--panel: #f4f5f7;
@@ -156,11 +158,21 @@ button[aria-pressed="true"] {
 	border-bottom: 1px solid var(--line);
 }
 
+/* The name stays on one line; on a narrow screen the speeds go under each other and give way to it. */
+.brand,
+.top button {
+	white-space: nowrap;
+}
+
 .speeds {
+	display: flex;
+	gap: 12px;
 	margin-left: auto;
+	min-width: 0;
+	overflow: hidden;
 	color: var(--dim);
 	font-size: .85rem;
-	white-space: pre;
+	white-space: nowrap;
 	font-variant-numeric: tabular-nums;
 }
 
@@ -292,6 +304,10 @@ main {
 	background: var(--op);
 }
 
+.dot.keyprint_mismatch {
+	background: var(--error);
+}
+
 .empty {
 	color: var(--dim);
 	padding: 0 12px;
@@ -390,8 +406,13 @@ main {
 	overflow-wrap: anywhere;
 }
 
-.user-info button {
+.user-info .actions {
 	margin-top: 6px;
+}
+
+.user .item.ignored .name {
+	text-decoration: line-through;
+	opacity: .6;
 }
 
 /* ---- Chat ---- */
@@ -522,6 +543,126 @@ main {
 	background: var(--self);
 }
 
+.bundle.upload .bar-fill {
+	background: var(--op);
+}
+
+.wrap {
+	flex-wrap: wrap;
+}
+
+/* ---- Forms ---- */
+
+.form {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	max-width: 520px;
+}
+
+.form > button, .form fieldset > button {
+	align-self: flex-start;
+}
+
+.card {
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 12px;
+	margin-bottom: 12px;
+}
+
+.card h3 {
+	margin: 0;
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	color: var(--dim);
+}
+
+.field > * {
+	color: var(--text);
+}
+
+label.check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+fieldset {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 12px;
+	margin: 0;
+}
+
+legend {
+	font-weight: 600;
+	padding: 0 4px;
+}
+
+:disabled {
+	opacity: .55;
+}
+
+/* ---- File lists and choosing a folder ---- */
+
+.scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 0 12px 12px;
+}
+
+.crumbs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+}
+
+button.crumb, button.folder {
+	border: 0;
+	background: none;
+	padding: 2px 4px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+button.crumb, button.folder {
+	color: var(--accent);
+	text-align: left;
+}
+
+.picker {
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 0 10px;
+}
+
+.picker .row .name {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.picker .items {
+	max-height: 40vh;
+	overflow-y: auto;
+}
+
+nav a.more {
+	display: none;
+}
+
 #toast {
 	position: fixed;
 	left: 50%;
@@ -553,14 +694,41 @@ main {
 	nav a {
 		flex: 1;
 		justify-content: center;
+		padding-left: 4px;
+		padding-right: 4px;
+	}
+
+	nav a.extra {
+		display: none;
+	}
+
+	nav a.more {
+		display: flex;
 	}
 
 	.composer {
 		padding-bottom: 8px;
 	}
 
+	/* Each field of a wrapping form gets a line of its own. */
+	.row.wrap input {
+		flex-basis: 100%;
+	}
+
+	.top {
+		gap: 6px;
+	}
+
+	.brand {
+		font-size: .9rem;
+	}
+
 	.speeds {
-		font-size: .75rem;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 0;
+		font-size: .7rem;
+		line-height: 1.25;
 	}
 
 	.split {
@@ -616,6 +784,15 @@ main {
 		flex-basis: 100%;
 	}
 
+	.result {
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.result .info {
+		flex-basis: 100%;
+	}
+
 	.search-form {
 		flex-wrap: wrap;
 	}
@@ -626,5 +803,12 @@ main {
 
 	.search-form select {
 		flex: 1;
+	}
+}
+
+/* Too narrow for the speeds beside the name and the buttons. */
+@media (max-width: 360px) {
+	.speeds {
+		visibility: hidden;
 	}
 }

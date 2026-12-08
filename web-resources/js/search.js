@@ -1,7 +1,9 @@
+// Copyright (C) 2026 iceman50
 // Searching the hubs. The search and its results are kept while other pages are looked at.
 
 import { api, ApiError } from './api.js';
 import { h, replace, formatBytes, attempt, toast, throttle } from './dom.js';
+import { openFileList } from './files.js';
 
 const MAX_RESULTS = 200;
 const EVENTS = ['search_result_added', 'search_result_updated', 'search_hub_searches_sent'];
@@ -76,9 +78,15 @@ export function searchView(container) {
 					DUPES[r.dupe?.id]
 				].filter(Boolean).join(' · ')),
 				h('div', { class: 'detail path' }, r.path)),
-			api.can('download') ?
-				h('button', { type: 'button', disabled: queued, onclick: download(r) }, queued ? 'Queued' : 'Download') :
-				null);
+			h('div', { class: 'actions' },
+				// The folder the result is in, in that user's file list.
+				api.can('filelists_edit') && r.users?.user ?
+					h('button', { type: 'button', onclick: attempt(() => openFileList(r.users.user,
+						folder ? r.path : r.path.slice(0, r.path.lastIndexOf('/') + 1) || '/')) }, 'Browse') :
+					null,
+				api.can('download') ?
+					h('button', { type: 'button', disabled: queued, onclick: download(r) }, queued ? 'Queued' : 'Download') :
+					null));
 	}));
 
 	const refresh = throttle(() => {

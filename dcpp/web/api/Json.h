@@ -40,6 +40,37 @@ inline string dumpJson(const json& value, int indent = -1) {
 	return value.dump(indent, ' ', false, json::error_handler_t::replace);
 }
 
+/**
+ * The deepest nesting accepted from a client. Copying and writing a JSON value recurse once per level, so a
+ * message of nothing but opening brackets would run the program out of stack.
+ */
+constexpr size_t maxJsonDepth = 128;
+
+/** Parse text a client sent; throws std::exception for bad JSON and for JSON nested deeper than maxJsonDepth. */
+inline json parseClientJson(const string& text) {
+	size_t depth = 0;
+	bool inString = false;
+	for(size_t i = 0; i < text.size(); ++i) {
+		const char c = text[i];
+		if(inString) {
+			if(c == '\\') {
+				++i;
+			} else if(c == '"') {
+				inString = false;
+			}
+		} else if(c == '"') {
+			inString = true;
+		} else if(c == '[' || c == '{') {
+			if(++depth > maxJsonDepth) {
+				throw std::invalid_argument("The JSON is nested too deeply");
+			}
+		} else if((c == ']' || c == '}') && depth > 0) {
+			--depth;
+		}
+	}
+	return json::parse(text);
+}
+
 /** HTTP status codes as the API uses them (the same numbers go in WebSocket responses). */
 namespace status {
 	constexpr int ok = 200;
@@ -163,6 +194,25 @@ T parseValue(const string& name, const json& value, bool allowEmpty = true) {
 		if constexpr(std::is_arithmetic<T>::value && !std::is_same<T, bool>::value) {
 			if(!value.is_number()) {
 				throwError(name, JsonException::ERROR_INVALID, "Field must be a number");
+			}
+		}
+
+		if constexpr(std::is_integral<T>::value && !std::is_same<T, bool>::value) {
+			// get<T>() would quietly cut a large number short, and converting a huge fraction is undefined.
+			constexpr auto low = std::numeric_limits<T>::min();
+			constexpr auto high = std::numeric_limits<T>::max();
+			bool fits;
+			if(value.is_number_unsigned()) {
+				fits = value.template get<uint64_t>() <= static_cast<uint64_t>(high);
+			} else if(value.is_number_integer()) {
+				const auto v = value.template get<int64_t>();
+				fits = v >= static_cast<int64_t>(low) && (v < 0 || static_cast<uint64_t>(v) <= static_cast<uint64_t>(high));
+			} else {
+				const auto v = value.template get<double>();
+				fits = v >= static_cast<double>(low) && v < static_cast<double>(high) + 1.0;
+			}
+			if(!fits) {
+				throwError(name, JsonException::ERROR_INVALID, "Value is out of range");
 			}
 		}
 

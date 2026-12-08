@@ -26,9 +26,9 @@ namespace dcpp {
 namespace web {
 
 /**
- * The client's own settings under the keys the AirDC++ web interface asks for (nick, upload_slots, tcp_port...).
- * Most keys are one of this client's settings. Some are settings this client doesn't have (AirDC++ has more
- * of them); their items exist so a settings page can still be shown, but the value isn't used by anything.
+ * The client's own settings under the keys of the web API (nick, upload_slots, tcp_port...).
+ * Most keys are one of this client's settings. Some are settings this client doesn't have; their items
+ * exist so a settings page can still be shown, but the value isn't used by anything.
  *
  * The settings belong to the part of the client that runs on the core thread: the values must be read and
  * written there (see WebServerManager::runOnCore).
@@ -41,7 +41,9 @@ enum Effect : unsigned {
 	/** Listening ports, incoming mode, bind address: the connectivity is set up again. */
 	EFFECT_CONNECTIVITY = 1,
 	/** The proxy settings: the sockets are told. */
-	EFFECT_PROXY = 2
+	EFFECT_PROXY = 2,
+	/** What is shared: the share is refreshed. */
+	EFFECT_SHARE = 4
 };
 
 /** The item for the key, or null. */

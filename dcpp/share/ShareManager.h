@@ -177,6 +177,8 @@ public:
 	void startupRefresh(function<void (float)> progressF = nullptr) noexcept;
 	/** True while a share refresh is building or applying a live filesystem view. */
 	bool isRefreshing() const noexcept { return refreshActive; }
+	/** True while a full refresh waits for the running one to finish. */
+	bool isFullRefreshQueued() const noexcept { return refreshQueued; }
 	/**
 	 * Stop the refresh that is running, and the full refresh that waits for it. The folders that were
 	 * scanned stay as they were refreshed; the others keep their previous contents. Does nothing when no
@@ -478,6 +480,8 @@ private:
 	/** Share roots registered but not yet scanned. They are scanned by the refresh thread, so
 	 * adding a large folder doesn't block the caller (the settings dialog). Guarded by cs. */
 	StringList pendingDirectories;
+	/** Folders waiting for a scan that are shared already, so it replaces them instead of adding to them. */
+	std::set<string> rescanDirectories;
 	string scanningDirectory;
 	bool scanPendingDirectories();
 	void startPendingScan() noexcept;

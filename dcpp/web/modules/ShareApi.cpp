@@ -30,7 +30,10 @@
 #include <dcpp/web/api/CoreCall.h>
 #include <dcpp/web/api/Serializer.h>
 #include <dcpp/web/modules/FavoriteDirectoryApi.h>
+#include <dcpp/web/api/Session.h>
+#include <dcpp/web/api/WebUser.h>
 #include <dcpp/web/modules/FileTypeUtils.h>
+#include <dcpp/web/modules/FilesystemApi.h>
 #include <dcpp/web/modules/ShareProfileApi.h>
 
 #include <algorithm>
@@ -357,6 +360,9 @@ int ShareApi::handleSearch(ApiRequest& request) {
 int ShareApi::handleValidatePath(ApiRequest& request) {
 	const auto path = normalizePath(JsonUtil::getField<std::string>("path", request.getRequestBody()));
 	auto sm = ShareManager::getInstance();
+	if(FilesystemApi::isNetworkPath(path) && !request.getSession()->getUser()->hasPermission(Access::FILESYSTEM_VIEW)) {
+		throw RequestException(status::forbidden, "The permission filesystem_view is required for network paths");
+	}
 	if(!File::isDirectory(path) && File::getSize(path) < 0) {
 		throw RequestException(status::not_found, "Path " + path + " doesn't exist");
 	}
@@ -426,11 +432,11 @@ int ShareApi::handleGetFilesByTTH(ApiRequest& request) {
 	return status::ok;
 }
 
-json ShareApi::refreshReply(bool queued) const {
-	if(queued) {
-		return { { "task", json() }, { "result", "queued" } };
+json ShareApi::refreshReply(const std::string& result) const {
+	if(result != "started") {
+		return { { "task", json() }, { "result", result } };
 	}
-	return { { "task", { { "id", lastTask.load() + 1 } } }, { "result", "started" } };
+	return { { "task", { { "id", lastTask.load() + 1 } } }, { "result", result } };
 }
 
 int ShareApi::handleRefreshShare(ApiRequest& request) {
@@ -445,7 +451,11 @@ int ShareApi::handleRefreshShare(ApiRequest& request) {
 		}
 
 		const bool busy = sm->isRefreshing();
+		const bool waiting = busy && sm->isFullRefreshQueued();
 		sm->refresh(true, true, false);
+		if(waiting) {
+			return refreshReply("exists");
+		}
 		if(busy) {
 			strand.post([this] {
 				maybeSend("share_refresh_queued", [&] {
@@ -453,14 +463,15 @@ int ShareApi::handleRefreshShare(ApiRequest& request) {
 				});
 			});
 		}
-		return refreshReply(busy);
+		return refreshReply(busy ? "queued" : "started");
 	});
 }
 
 namespace {
 
-/** Queue a scan of the roots that hold the paths. @throws RequestException (417) when none is shared */
-bool refreshPaths(const StringList& paths) {
+/** Queue a scan of the roots that hold the paths; returns the result to answer with.
+ * @throws RequestException (417) when none is shared */
+std::string refreshPaths(const StringList& paths) {
 	auto sm = ShareManager::getInstance();
 	if(!sm) {
 		throw RequestException(status::service_unavailable, "The share isn't available");
@@ -468,11 +479,14 @@ bool refreshPaths(const StringList& paths) {
 
 	const bool busy = sm->isRefreshing();
 	try {
-		sm->refreshRoots(paths);
+		// None queued: the folders are waiting for their scan already.
+		if(!sm->refreshRoots(paths)) {
+			return "exists";
+		}
 	} catch(const ShareException& e) {
 		throw RequestException(status::expectation_failed, e.getError());
 	}
-	return busy;
+	return busy ? "queued" : "started";
 }
 
 }

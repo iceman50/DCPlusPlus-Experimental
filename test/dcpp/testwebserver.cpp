@@ -52,7 +52,7 @@ struct TestHandler : WebServerHandler {
 	std::atomic<int> closed { 0 };
 	std::atomic<int> requests { 0 };
 
-	size_t maxBodySize(const HttpRequest& r) override {
+	size_t maxBodySize(const HttpRequest& r, const ConnectionInfo&) override {
 		return r.path == "/big" ? 1 << 20 : 1024;
 	}
 

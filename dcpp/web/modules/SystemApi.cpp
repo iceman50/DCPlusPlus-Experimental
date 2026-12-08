@@ -23,6 +23,7 @@
 #include <dcpp/hub/ClientManager.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/web/WebServerManager.h>
+#include <dcpp/web/api/CoreCall.h>
 
 namespace dcpp {
 namespace web {
@@ -34,6 +35,15 @@ constexpr int apiVersionNumber = 1;
 constexpr int apiFeatureLevel = 10;
 
 const time_t processStarted = time(nullptr);
+
+enum { AWAY_OFF, AWAY_MANUAL, AWAY_IDLE_ONLY };
+
+int currentAwayState() {
+	if(!Util::getAway()) {
+		return AWAY_OFF;
+	}
+	return Util::isIdleAway() ? AWAY_IDLE_ONLY : AWAY_MANUAL;
+}
 
 std::string hostName() {
 #ifdef _WIN32
@@ -64,6 +74,9 @@ const char* platformName() {
 #endif
 }
 
+// Set while a stop or restart is on its way.
+std::atomic<bool> actionPending { false };
+
 // Stops or restarts from a thread of its own, because the thread that answered the request belongs to
 // the server being stopped.
 class SystemActionThread : public Thread {
@@ -87,6 +100,7 @@ protected:
 			manager->stop();
 			manager->start();
 		}
+		actionPending = false;
 		return 0;
 	}
 
@@ -99,17 +113,28 @@ std::unique_ptr<SystemActionThread> actionThread;
 
 void runAction(bool shutdown) {
 	std::lock_guard<std::mutex> l(actionMutex);
+	// A pending one must not be waited for here: stopping the server waits for this thread.
+	if(actionPending.exchange(true)) {
+		throw RequestException(status::service_unavailable, "A restart or shutdown is already under way");
+	}
 	if(actionThread) {
-		// The one before it has finished by now, or is about to.
+		// The one before it has done its work and is returning.
 		actionThread->join();
 	}
-	actionThread.reset(new SystemActionThread(shutdown));
-	actionThread->begin();
+
+	try {
+		actionThread.reset(new SystemActionThread(shutdown));
+		actionThread->begin();
+	} catch(...) {
+		actionThread.reset();
+		actionPending = false;
+		throw;
+	}
 }
 
 }
 
-SystemApi::SystemApi(Session* s) : SubscribableApiModule(s, Access::ANY) {
+SystemApi::SystemApi(Session* s) : SubscribableApiModule(s, Access::ANY), awayState(currentAwayState()) {
 	createSubscriptions({ "away_state" });
 
 	handler(Access::ANY, METHOD_GET, { Param::exact("stats") }, &SystemApi::handleGetStats);
@@ -121,6 +146,23 @@ SystemApi::SystemApi(Session* s) : SubscribableApiModule(s, Access::ANY) {
 	handler(Access::ADMIN, METHOD_POST, { Param::exact("shutdown") }, &SystemApi::handleShutdown);
 
 	handler(Access::ANY, METHOD_GET, { Param::exact("system_info") }, &SystemApi::handleGetSystemInfo);
+
+	TimerManager::getInstance()->addListener(this);
+}
+
+SystemApi::~SystemApi() {
+	TimerManager::getInstance()->removeListener(this);
+}
+
+void SystemApi::on(TimerManagerListener::Second, uint64_t) noexcept {
+	sendAwayChange();
+}
+
+void SystemApi::sendAwayChange() {
+	const int state = currentAwayState();
+	if(awayState.exchange(state) != state) {
+		maybeSend("away_state", [] { return serializeAwayState(); });
+	}
 }
 
 int SystemApi::handleRestartWeb(ApiRequest&) {
@@ -134,7 +176,8 @@ int SystemApi::handleShutdown(ApiRequest&) {
 }
 
 json SystemApi::serializeAwayState() {
-	return { { "id", Util::getAway() ? "manual" : "off" } };
+	static const char* const ids[] = { "off", "manual", "idle" };
+	return { { "id", ids[currentAwayState()] } };
 }
 
 int SystemApi::handleGetAwayState(ApiRequest& request) {
@@ -144,11 +187,11 @@ int SystemApi::handleGetAwayState(ApiRequest& request) {
 
 int SystemApi::handleSetAway(ApiRequest& request) {
 	const auto away = JsonUtil::getField<bool>("away", request.getRequestBody());
-	Util::setAway(away);
-
-	request.setResponseBody(serializeAwayState());
-	maybeSend("away_state", [] { return serializeAwayState(); });
-	return status::ok;
+	return answerFromCore(request, [this, keep = request.getSession(), away]() -> json {
+		Util::setAway(away);
+		sendAwayChange();
+		return serializeAwayState();
+	});
 }
 
 int SystemApi::handleGetStats(ApiRequest& request) {

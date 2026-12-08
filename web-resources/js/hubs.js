@@ -1,3 +1,4 @@
+// Copyright (C) 2026 iceman50
 // The open hubs, their chat and users, and connecting to more.
 
 import { api } from './api.js';
@@ -5,6 +6,7 @@ import { h, replace, formatBytes, attempt, throttle } from './dom.js';
 import { store, watch, unreadOf } from './store.js';
 import { chatView } from './chat.js';
 import { openPrivateChat } from './messages.js';
+import { openFileList } from './files.js';
 
 const MAX_USERS = 5000;
 const MAX_USERS_SHOWN = 500;
@@ -74,7 +76,7 @@ function userPanel(hub) {
 
 		replace(rows, found.slice(0, MAX_USERS_SHOWN).map(u => {
 			const row = h('div', { class: `user${u.flags.includes('op') ? ' op' : ''}${u.id === selected ? ' selected' : ''}` },
-				h('button', { type: 'button', class: 'item', onclick: () => {
+				h('button', { type: 'button', class: `item${u.flags.includes('ignored') ? ' ignored' : ''}`, onclick: () => {
 					selected = u.id === selected ? null : u.id;
 					render();
 				} },
@@ -82,12 +84,24 @@ function userPanel(hub) {
 					h('span', { class: 'detail' }, formatBytes(u.share_size))));
 
 			if(u.id === selected) {
+				const other = !u.flags.includes('self');
+				const ignored = u.flags.includes('ignored');
 				row.append(h('div', { class: 'user-info' },
 					u.description ? h('div', {}, u.description) : null,
 					u.tag ? h('div', {}, u.tag) : null,
-					!u.flags.includes('self') && api.can('private_chat_edit') ?
-						h('button', { type: 'button', onclick: attempt(() => openPrivateChat(u.cid, hub.hub_url)) }, 'Send a message') :
-						null));
+					ignored ? h('div', {}, 'You are ignoring this user.') : null,
+					h('div', { class: 'actions wrap' },
+						other && api.can('private_chat_edit') ?
+							h('button', { type: 'button', onclick: attempt(() => openPrivateChat(u.cid, hub.hub_url)) }, 'Send a message') :
+							null,
+						other && api.can('filelists_edit') ?
+							h('button', { type: 'button', onclick: attempt(() => openFileList({ cid: u.cid, hub_url: hub.hub_url })) }, 'Browse files') :
+							null,
+						other && api.can('settings_edit') ?
+							h('button', { type: 'button', onclick: attempt(() => ignored ?
+								api.remove(`users/ignores/${u.cid}`) :
+								api.post(`users/ignores/${u.cid}`)) }, ignored ? 'Stop ignoring' : 'Ignore') :
+							null)));
 			}
 			return row;
 		}),

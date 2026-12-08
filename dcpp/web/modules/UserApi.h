@@ -19,13 +19,17 @@
 #define DCPLUSPLUS_DCPP_WEB_USER_API_H
 
 #include <dcpp/hub/ClientManagerListener.h>
+#include <dcpp/user/UserMatchManager.h>
 #include <dcpp/web/api/ApiModule.h>
+
+#include <map>
+#include <mutex>
 
 namespace dcpp {
 namespace web {
 
 /** "users": people known to the client, whatever hub they are in. */
-class UserApi : public SubscribableApiModule, private ClientManagerListener {
+class UserApi : public SubscribableApiModule, private ClientManagerListener, private UserMatchManagerListener {
 public:
 	explicit UserApi(Session* session);
 	~UserApi() override;
@@ -36,11 +40,17 @@ private:
 	int handleSearchHintedUser(ApiRequest& request);
 	int handleGetIgnores(ApiRequest& request);
 	int handleIgnore(ApiRequest& request);
+	int handleUnignore(ApiRequest& request);
 	int handleGrantSlot(ApiRequest& request);
 
 	void on(ClientManagerListener::UserConnected, const UserPtr& user) noexcept override;
 	void on(ClientManagerListener::UserUpdated, const OnlineUser& user) noexcept override;
 	void on(ClientManagerListener::UserDisconnected, const UserPtr& user) noexcept override;
+	void on(UserMatchManagerListener::ListChanged) noexcept override;
+
+	// Who was ignored when the definitions were last looked at, to tell what changed.
+	std::mutex ignoreMutex;
+	std::map<CID, UserPtr> ignored;
 };
 
 }

@@ -29,6 +29,15 @@ public:
 	explicit FilesystemApi(Session* session);
 	~FilesystemApi() override;
 
+	/**
+	 * A path on another computer. Looking at one makes Windows sign in there, so calls that every account
+	 * may use don't look unless the account may view the file system anyway.
+	 */
+	static bool isNetworkPath(const std::string& path) noexcept {
+		const auto separator = [](char c) { return c == '/' || c == '\\'; };
+		return path.size() >= 2 && separator(path[0]) && separator(path[1]);
+	}
+
 private:
 	int handleGetDiskInfo(ApiRequest& request);
 	int handleListItems(ApiRequest& request);

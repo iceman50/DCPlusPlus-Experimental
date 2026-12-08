@@ -18,12 +18,19 @@
 #include "stdinc.h"
 #include <dcpp/web/modules/ChatCache.h>
 
+#include <dcpp/core/classes/Magnet.h>
+#include <dcpp/hash/value/MerkleTree.h>
+#include <dcpp/queue/QueueManager.h>
+#include <dcpp/share/ShareManager.h>
 #include <dcpp/web/modules/EventApi.h>
+#include <dcpp/web/modules/FileTypeUtils.h>
+#include <dcpp/web/modules/SearchApi.h>
 #include <dcpp/web/api/Session.h>
 #include <dcpp/web/api/WebUser.h>
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
 namespace dcpp {
 namespace web {
@@ -32,6 +39,25 @@ namespace {
 
 std::atomic<uint64_t> messageIdCounter { 1 };
 std::atomic<uint32_t> highlightIdCounter { 1 };
+
+// Chat comes from anyone and many messages are kept, so both are bounded. Without a bound on the
+// highlights a message of nothing but links or nicks would also take time that grows with its square.
+constexpr size_t maxTextLength = 64 * 1024;
+constexpr size_t maxHighlights = 100;
+constexpr size_t maxMentions = 20;
+
+std::string boundedText(const std::string& text) {
+	if(text.size() <= maxTextLength) {
+		return text;
+	}
+
+	// Not in the middle of a UTF-8 character.
+	size_t length = maxTextLength;
+	while(length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80) {
+		--length;
+	}
+	return text.substr(0, length) + "...";
+}
 
 bool startsWithNoCase(const std::string& text, size_t pos, const char* prefix) {
 	const size_t len = strlen(prefix);
@@ -71,6 +97,88 @@ bool isLinkEnd(unsigned char c) {
 	return c <= ' ' || c == '<' || c == '>' || c == '"';
 }
 
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+bool isUpper(char c) { return c >= 'A' && c <= 'Z'; }
+bool isAlnum(char c) { return isDigit(c) || isUpper(c) || (c >= 'a' && c <= 'z'); }
+bool isWordChar(char c) { return isAlnum(c) || c == '_'; }
+bool isSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+/**
+ * How much of the word is a release name ("Some.Title.2024.720p-GROUP"), or zero. The rule is spelled
+ * out here instead of being a regular expression because the text comes from anyone, and a backtracking
+ * regular expression can be made to run out of stack.
+ * @param more whether a space follows the word (then one sign may follow the name)
+ */
+size_t releaseLength(const char* word, size_t length, bool more) {
+	if(length < 4 || length > 255 || !std::any_of(word, word + length, isUpper)) {
+		return 0;
+	}
+
+	size_t end = length;
+	if(more && !isWordChar(word[end - 1])) {
+		--end;
+	}
+
+	// The end: "-" and a group of two or more word characters.
+	size_t group = end;
+	while(group > 0 && isWordChar(word[group - 1])) {
+		--group;
+	}
+	if(group == 0 || end - group < 2 || word[group - 1] != '-') {
+		return 0;
+	}
+	const size_t dash = group - 1;
+
+	// The start: a capital or digit, or one word character before one.
+	size_t head;
+	if(isUpper(word[0]) || isDigit(word[0])) {
+		head = 1;
+	} else if(isWordChar(word[0]) && (isUpper(word[1]) || isDigit(word[1]))) {
+		head = 2;
+	} else {
+		return 0;
+	}
+
+	// Then letters, digits and dashes up to a separator, with something between it and the group.
+	size_t pos = head;
+	while(pos < dash && (isAlnum(word[pos]) || word[pos] == '-')) {
+		if(word[pos] == '-') {
+			// A dash separates only when a year (four digits and more) follows.
+			size_t digits = 0;
+			for(size_t i = pos + 1; i + 1 < length && digits < 4; ++i) {
+				digits = isDigit(word[i]) ? digits + 1 : 0;
+			}
+			if(digits == 4 && pos + 1 < dash) {
+				return end;
+			}
+		}
+		++pos;
+	}
+	return pos < dash && (word[pos] == '.' || word[pos] == '_') && pos + 1 < dash ? end : 0;
+}
+
+bool overlaps(const std::vector<ChatHighlight>& highlights, size_t start, size_t end) {
+	return std::any_of(highlights.begin(), highlights.end(), [&](const ChatHighlight& h) {
+		return start < h.end && h.start < end;
+	});
+}
+
+/** The share and queue state of the file a magnet link names. */
+json magnetDupe(const std::string& tth) {
+	if(tth.empty()) {
+		return json();
+	}
+
+	const TTHValue value(tth);
+	auto sm = ShareManager::getInstance();
+	auto qm = QueueManager::getInstance();
+	const bool inShare = sm && sm->isTTHShared(value);
+	const bool inQueue = qm && !qm->getTargets(value).empty();
+	const int dupe = inShare && inQueue ? SEARCH_DUPE_SHARE_QUEUE :
+		(inShare ? SEARCH_DUPE_SHARE_FULL : (inQueue ? SEARCH_DUPE_QUEUE_FULL : SEARCH_DUPE_NONE));
+	return SearchUtils::serializeFileDupe(dupe, value);
+}
+
 }
 
 std::vector<ChatHighlight> ChatCache::parseHighlights(const std::string& text, const std::string& myNick) {
@@ -78,7 +186,7 @@ std::vector<ChatHighlight> ChatCache::parseHighlights(const std::string& text, c
 
 	// Links
 	size_t pos = 0;
-	while(pos < text.size()) {
+	while(pos < text.size() && ret.size() < maxHighlights) {
 		if(!isLinkStart(text, pos)) {
 			++pos;
 			continue;
@@ -103,24 +211,54 @@ std::vector<ChatHighlight> ChatCache::parseHighlights(const std::string& text, c
 			h.text = text.substr(pos, end - pos);
 			h.type = ChatHighlight::LINK_URL;
 			h.tag = startsWithNoCase(text, pos, "magnet:?") ? "magnet" : "url";
+			Magnet::Metadata magnet;
+			if(h.tag == "magnet" && Magnet::parseUri(h.text, magnet) && !magnet.hash.empty()) {
+				h.tth = magnet.hash;
+				h.fileName = magnet.name;
+			}
 			ret.push_back(std::move(h));
 		}
 
 		pos = std::max(end, pos + 1);
 	}
 
+	// Release names
+	for(size_t start = 0; start < text.size() && ret.size() < maxHighlights;) {
+		if(isSpace(text[start])) {
+			++start;
+			continue;
+		}
+
+		size_t end = start;
+		while(end < text.size() && !isSpace(text[end])) {
+			++end;
+		}
+
+		const size_t length = releaseLength(text.data() + start, end - start, end < text.size());
+		if(length > 0 && !overlaps(ret, start, start + length)) {
+			ChatHighlight h;
+			h.id = highlightIdCounter++;
+			h.start = start;
+			h.end = start + length;
+			h.text = text.substr(start, length);
+			h.type = ChatHighlight::LINK_TEXT;
+			h.tag = "release";
+			ret.push_back(std::move(h));
+		}
+		start = end;
+	}
+
 	// The user's own nick
 	if(!myNick.empty()) {
 		size_t from = 0;
 		size_t found;
-		while((found = text.find(myNick, from)) != std::string::npos) {
+		// Counted apart from the links: a message full of them still mentions the user.
+		size_t mentions = 0;
+		while(mentions < maxMentions && (found = text.find(myNick, from)) != std::string::npos) {
 			const size_t end = found + myNick.size();
 			from = end;
 
-			const bool overlaps = std::any_of(ret.begin(), ret.end(), [&](const ChatHighlight& h) {
-				return found < h.end && h.start < end;
-			});
-			if(overlaps) {
+			if(overlaps(ret, found, end)) {
 				continue;
 			}
 
@@ -132,6 +270,7 @@ std::vector<ChatHighlight> ChatCache::parseHighlights(const std::string& text, c
 			h.type = ChatHighlight::USER;
 			h.tag = "me";
 			ret.push_back(std::move(h));
+			++mentions;
 		}
 	}
 
@@ -206,8 +345,8 @@ ChatEntryPtr ChatCache::makeChat(const std::string& text, const json& from, cons
 	e->id = messageIdCounter++;
 	e->kind = ChatEntry::CHAT;
 	e->time = time;
-	e->text = text;
-	e->highlights = parseHighlights(text, myNick);
+	e->text = boundedText(text);
+	e->highlights = parseHighlights(e->text, myNick);
 	e->thirdPerson = thirdPerson;
 	e->fromUser = fromUser;
 	e->from = from;
@@ -278,8 +417,8 @@ ChatEntryPtr ChatCache::addStatus(const std::string& text, LogMessage::Severity 
 	e->id = messageIdCounter++;
 	e->kind = ChatEntry::STATUS;
 	e->time = time;
-	e->text = text;
-	e->highlights = parseHighlights(text, std::string());
+	e->text = boundedText(text);
+	e->highlights = parseHighlights(e->text, std::string());
 	e->severity = severity;
 	e->statusType = type;
 	e->label = label;
@@ -352,15 +491,19 @@ json ChatCache::serializeCounts() const {
 }
 
 json ChatCache::findHighlight(uint32_t id) const {
-	std::lock_guard<std::mutex> l(mutex);
-	for(const auto& m: messages) {
-		for(const auto& h: m->highlights) {
-			if(h.id == id) {
-				return serializeHighlight(h);
+	// Serialized after the lock is released: it looks in the share and the queue.
+	std::optional<ChatHighlight> found;
+	{
+		std::lock_guard<std::mutex> l(mutex);
+		for(const auto& m: messages) {
+			for(const auto& h: m->highlights) {
+				if(h.id == id) {
+					found = h;
+				}
 			}
 		}
 	}
-	return json();
+	return found ? serializeHighlight(*found) : json();
 }
 
 json ChatCache::serializeHighlight(const ChatHighlight& h) {
@@ -378,8 +521,8 @@ json ChatCache::serializeHighlight(const ChatHighlight& h) {
 		{ "position", { { "start", h.start }, { "end", h.end } } },
 		{ "type", type },
 		{ "tag", h.tag },
-		{ "dupe", nullptr },
-		{ "content_type", nullptr }
+		{ "dupe", magnetDupe(h.tth) },
+		{ "content_type", h.fileName.empty() ? json() : json(FileTypeUtils::getContentType(FileTypeUtils::getExtension(h.fileName))) }
 	};
 }
 

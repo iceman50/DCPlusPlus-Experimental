@@ -100,7 +100,9 @@ std::vector<std::string> HistoryStore::getStrings(StringType type) const {
 }
 
 void HistoryStore::addString(StringType type, const std::string& value) {
-	if(value.empty()) {
+	// Every account may add these and they are kept in a file: nothing that long is a search or a folder.
+	constexpr size_t maxLength = 4096;
+	if(value.empty() || value.size() > maxLength) {
 		return;
 	}
 
@@ -249,6 +251,9 @@ void HistoryStore::save() {
 	if(path.empty()) {
 		return;
 	}
+
+	// Held from taking the copy to writing it: of two saves at once the newer one must be written last.
+	std::lock_guard<std::mutex> writing(saveMutex);
 
 	json stringsJson = json::object();
 	json recentsJson = json::object();

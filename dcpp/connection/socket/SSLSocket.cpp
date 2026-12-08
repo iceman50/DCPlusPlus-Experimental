@@ -347,6 +347,7 @@ int SSLSocket::checkSSL(int ret) {
 			{
 				int v_err = SSL_get_verify_result(ssl);
 				if (v_err == X509_V_ERR_APPLICATION_VERIFICATION) {
+					keyprintMismatch = true;
 					errorMsg = _("Keyprint mismatch");
 				} else if (v_err != X509_V_OK) {
 					errorMsg = X509_verify_cert_error_string(v_err);

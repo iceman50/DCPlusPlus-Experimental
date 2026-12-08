@@ -120,6 +120,9 @@ json HubEntry::serializeConnectState() const {
 		{ "id", stateToString(s.state) },
 		{ "str", text }
 	};
+	if(s.state == STATE_DISCONNECTED && s.keyprintMismatch) {
+		ret = { { "id", "keyprint_mismatch" }, { "str", "Keyprint mismatch" } };
+	}
 
 	if(s.state == STATE_REDIRECT) {
 		ret["data"] = { { "hub_url", s.redirectUrl } };
@@ -264,11 +267,12 @@ std::set<std::string> HubService::readSnapshot(const HubEntry::Ptr& hub, Client*
 	}
 
 	const std::string myNick = c->getMyNick();
+	const auto supports = c->getHubSupports();
 
 	{
 		std::lock_guard<std::mutex> l(hub->mutex);
 		auto& s = hub->snapshot;
-		if(s.name != name || s.description != description) {
+		if(s.name != name || s.description != description || s.supports != supports) {
 			changed.insert("identity");
 		}
 		if(s.secure != secure || s.trusted != trusted || s.tlsInfo != tlsInfo) {
@@ -283,6 +287,7 @@ std::set<std::string> HubService::readSnapshot(const HubEntry::Ptr& hub, Client*
 		s.secure = secure;
 		s.trusted = trusted;
 		s.tlsInfo = tlsInfo;
+		s.supports = supports;
 		s.showJoins = showJoins;
 		s.favShowJoins = favShowJoins;
 		// The nick that is used in the hub, once known; the setting before that.
@@ -521,6 +526,7 @@ void HubService::on(ClientListener::Failed, Client* c, const std::string& reason
 	{
 		std::lock_guard<std::mutex> l(hub->mutex);
 		redirecting = hub->snapshot.state == HubEntry::STATE_REDIRECT;
+		hub->snapshot.keyprintMismatch = c->isKeyprintMismatch();
 	}
 	if(!redirecting) {
 		setState(hub, HubEntry::STATE_DISCONNECTED);
@@ -750,6 +756,12 @@ HubEntry::Ptr HubService::followRedirect(uint32_t id) {
 	const auto s = hub->getSnapshot();
 	if(s.state != HubEntry::STATE_REDIRECT || s.redirectUrl.empty()) {
 		throw std::runtime_error("The hub has not asked for a redirect");
+	}
+
+	// As the client's windows do: no second connection to a hub that is open already.
+	const auto open = findByUrl(s.redirectUrl);
+	if(open && open->getId() != id) {
+		throw std::runtime_error("The hub to redirect to is open already");
 	}
 
 	auto fresh = connect(s.redirectUrl);

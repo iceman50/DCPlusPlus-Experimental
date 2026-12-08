@@ -238,6 +238,8 @@ struct FilelistDirectoryDownload {
 	int priority = 4;
 	State state = STATE_PENDING;
 	std::string error;
+	/** Set once the client has been asked; before that "not waiting for it" doesn't mean done. */
+	std::atomic<bool> asked { false };
 };
 
 class FilelistServiceListener {

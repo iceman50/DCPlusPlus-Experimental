@@ -379,13 +379,18 @@ boards the hub announces, or that its posts refer to, are ignored, with a single
 </dl>
 
 <h2 id="webserver">Web server</h2>
-<p>The web server lets a browser, or an app that speaks the AirDC++ web API, control this client from this
-computer or from other devices. It is off by default. Its own settings are kept in <code>web-server.json</code>
+<p>The web server is a DC++ Experimental feature that lets a browser, or a program written for its web API, control
+this client from this computer or from other devices. The web API is modeled on the Web API of
+<a href="https://airdcpp.net" target="_blank" class="external">AirDC++</a>, with credit to the AirDC++ Project, but it
+is not an exact replica: not everything written for AirDC++ works with it. It is off by default. Its own settings are kept in <code>web-server.json</code>
 and its accounts in <code>web-users.json</code>, both in the settings folder.</p>
 <p><b>The web interface.</b> Open the server's address in a browser, on this computer or a phone, and sign in with
 one of the accounts below. It has the open hubs with their chat and users (and connecting to more hubs, by address
 or from the favorites), private messages, search with downloading, and the download queue, and it shows the
-transfer speeds and sets away mode. An account sees only the pages its rights allow. <b>Keep me signed in</b>
+transfer speeds and sets away mode. Further pages (under <b>More</b> on a phone) browse users' file lists and your
+own and download files and folders from them, show the running transfers, and manage the shared folders, the
+favorite hubs, the most used settings and the web accounts. Choosing a user in a hub's user list lets you send a
+message, browse their files or ignore them. An account sees only the pages its rights allow. <b>Keep me signed in</b>
 remembers the sign-in on that device until you sign out, so use it only on a device of your own. The pages are the
 files in the <code>web-resources</code> folder next to the program.</p>
 <dl style="margin-left: 40px;">
@@ -407,17 +412,18 @@ sure the port is not forwarded from the internet unless you mean to. The HTTP po
 computer. Default: off.</dd>
   <dt>Accounts</dt>
   <dd cshelp="IDH_SETTINGS_EXPERIMENTAL_WEB_SERVER_ACCOUNTS">The accounts that can log in. An administrator can do
-everything, including changing the other accounts: accounts with only some rights are added through the web API
-(the web interface has no page for that). <b>Change password</b> ends the account's sessions. Passwords have at least 8 characters
+everything, including changing the other accounts: accounts with only some rights are added on the web interface's
+<b>Accounts</b> page. <b>Change password</b> ends the account's sessions. Passwords have at least 8 characters
 and are stored only as a salted, slow hash. The last administrator can't be removed.</dd>
 </dl>
 <p><b>What the web API covers.</b> Hubs and chat, private chats, users, favorite hubs, favorite folders, the
 queue, search, file lists, viewed files, share, hashing, transfers, connectivity, history, the event log, the
-settings of the server and the web accounts. A few things the AirDC++ API offers are not here, because this
+settings of the server and the web accounts. A few things the AirDC++ API offers are not here, mostly because this
 client has no such feature: running extensions (the list of extensions is always empty and none can be
 installed), share profiles made in the web interface (the profiles it shows are the default one and one for each
-set of folders a favorite hub shares; change them in the favorite hubs), direct (CCPM) chat connections and the
-ignore list. Programs can take part in what the client does through <em>hooks</em>: a program that is connected
+set of folders a favorite hub shares; change them in the favorite hubs) and direct (CCPM) chat connections. Filtering
+a list by regular expression works without back-references, and looks at the first 1024 bytes of each text.
+Programs can take part in what the client does through <em>hooks</em>: a program that is connected
 over a WebSocket subscribes to a hook, and the client then asks it before it sends a chat message or a private
 message, or before it adds a download to the queue, and also before the web interface shows an incoming hub or
 private message, a search result or the folders and files of a file list, and waits (a few seconds; the times are in <code>web-server.json</code>) for the program to

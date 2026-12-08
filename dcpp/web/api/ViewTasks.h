@@ -21,11 +21,31 @@
 
 #include <dcpp/web/api/Property.h>
 
+#include <algorithm>
 #include <map>
 #include <mutex>
+#include <vector>
 
 namespace dcpp {
 namespace web {
+
+/**
+ * A stable sort for items whose values can change on other threads while they are being sorted.
+ * std::sort and std::stable_sort rely on the comparison staying consistent and can leave the array
+ * when it doesn't; std::merge only ever stops at the ends it is given.
+ */
+template<class ItemT, class CompareF>
+void sortLiveItems(std::vector<ItemT>& items, const CompareF& compare) {
+	std::vector<ItemT> merged(items.size());
+	for(size_t width = 1; width < items.size(); width *= 2) {
+		for(size_t i = 0; i < items.size(); i += 2 * width) {
+			const auto middle = items.begin() + std::min(i + width, items.size());
+			const auto end = items.begin() + std::min(i + 2 * width, items.size());
+			std::merge(items.begin() + i, middle, middle, end, merged.begin() + i, compare);
+		}
+		items.swap(merged);
+	}
+}
 
 /** What happened to an item. A later kind replaces an earlier one, so the order matters. */
 enum ViewTaskType {

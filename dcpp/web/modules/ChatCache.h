@@ -33,7 +33,7 @@
 namespace dcpp {
 namespace web {
 
-/** A part of a message that the web UI draws specially: a link, a mention of the user's nick. Positions are bytes of the UTF-8 text. */
+/** A part of a message that the web UI draws specially: a link, a release name, a mention of the user's nick. Positions are bytes of the UTF-8 text. */
 struct ChatHighlight {
 	enum Type { LINK_URL, LINK_TEXT, USER, BOLD };
 
@@ -43,6 +43,9 @@ struct ChatHighlight {
 	std::string text;
 	Type type;
 	std::string tag;
+	/** For a magnet link of a file: its hash and name. */
+	std::string tth;
+	std::string fileName;
 };
 
 /** One message of a hub or private chat: either something somebody wrote or a status line. */
@@ -135,7 +138,7 @@ public:
 	/** The highlight with the id, as the API shows it, or null. */
 	json findHighlight(uint32_t id) const;
 
-	/** The parts of the text that are links, and (with myNick) mentions of the nick. They don't overlap. */
+	/** The parts of the text that are links or release names, and (with myNick) mentions of the nick. They don't overlap. */
 	static std::vector<ChatHighlight> parseHighlights(const std::string& text, const std::string& myNick);
 
 	/** The message by itself: what an event carries. */

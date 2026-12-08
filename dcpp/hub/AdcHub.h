@@ -25,6 +25,8 @@
 #include <dcpp/protocol/AdcCommand.h>
 #include <dcpp/connection/socket/Socket.h>
 
+#include <mutex>
+
 namespace dcpp {
 
 class ClientManager;
@@ -43,6 +45,7 @@ public:
 	virtual bool privateMessage(const OnlineUser& user, const string& aMessage, bool thirdPerson = false,
 		bool echo = true, bool explicitRichText = false);
 	bool supportsRichText() const noexcept override { return supportsRTF0; }
+	StringList getHubSupports() const override;
 	bool supportsBBS() const noexcept { return supportsBBS0; }
 	bool subscribeBBS(const string& board, uint64_t timestamp, string& error);
 	bool unsubscribeBBS(const string& board, string& error);
@@ -127,6 +130,9 @@ private:
 	bool supportsRTF0;
 	bool supportsTIGR;
 	bool supportsBBS0;
+	/** What the hub's SUP commands add up to, for showing; read from other threads. */
+	StringList hubSupports;
+	mutable std::mutex hubSupportsMutex;
 	std::unique_ptr<HBRIValidator> hbriValidator;
 	/** How many times, in this connection, a rejected validation token made us ask the hub for a new
 	challenge (see requestNewHBRIChallenge). */

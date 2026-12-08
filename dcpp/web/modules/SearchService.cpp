@@ -18,6 +18,8 @@
 #include "stdinc.h"
 #include <dcpp/web/modules/SearchService.h>
 
+#include <dcpp/web/api/ViewTasks.h>
+
 #include <dcpp/hash/value/Encoder.h>
 #include <dcpp/share/ShareManager.h>
 #include <dcpp/util/Util.h>
@@ -267,7 +269,8 @@ std::vector<SearchResultGroup::Ptr> SearchInstance::getResults() const {
 
 std::vector<SearchResultGroup::Ptr> SearchInstance::getResultsByRelevance() const {
 	auto ret = getResults();
-	std::stable_sort(ret.begin(), ret.end(), [](const SearchResultGroup::Ptr& a, const SearchResultGroup::Ptr& b) {
+	// Relevance changes as more results arrive.
+	sortLiveItems(ret, [](const SearchResultGroup::Ptr& a, const SearchResultGroup::Ptr& b) {
 		return a->getTotalRelevance() > b->getTotalRelevance();
 	});
 	return ret;
