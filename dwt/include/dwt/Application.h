@@ -155,8 +155,9 @@ public:
 	 * This can be called periodically by lengthy work running on the GUI thread to
 	 * keep the interface responsive. Message handlers may run before this function
 	 * returns, so callers must account for reentrancy and objects being closed or
-	 * destroyed by user actions. Pending asynchronous callbacks retain their FIFO
-	 * ordering, including callbacks queued while messages are being processed.
+	 * destroyed by user actions. Pending asynchronous callbacks start in FIFO order,
+	 * including callbacks queued while messages are being processed; called from a
+	 * callback, this runs the callbacks queued behind it before that callback returns.
 	 *
 	 * @return true if the application should keep running, false if a quit message
 	 * was processed
