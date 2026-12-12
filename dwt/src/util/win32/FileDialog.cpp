@@ -26,15 +26,97 @@
 
 #include <dwt/Application.h>
 #include <dwt/DWTException.h>
+#include <dwt/util/win32/DarkMode.h>
 #include <dwt/util/win32/NativeDialogAppearance.h>
 #include <dwt/util/win32/Path.h>
 #include "ThemedFileDialog.h"
 
+#include <optional>
 #include <sstream>
 
 namespace dwt { namespace util { namespace win32 {
 
 namespace {
+
+bool themedFileDialogs = false;
+
+/** How a file dialog looks: as Windows draws it, as Windows draws it with a dark caption, or in
+ * DWT's palette (ThemedFileDialog for a plain Save As, NativeDialogAppearance otherwise). */
+enum class Look {
+	Native,
+	NativeDark,
+	Palette
+};
+
+Look dialogLook() {
+	const auto& appearance = Application::instance().getAppearance();
+	if(!appearance.isManual()) {
+		return Look::Native;
+	}
+	if(themedFileDialogs || !Appearance::supportsNativeDark()) {
+		return Look::Palette;
+	}
+	if(!appearance.isDarkPalette()) {
+		// A light palette of the user's own: Windows' colors are as good.
+		return Look::Native;
+	}
+	// Windows draws its file dialogs dark only while it is dark itself (Windows 11 whatever the
+	// application asks for).
+	return appearance.isSystemDark() ? Look::NativeDark : Look::Palette;
+}
+
+/** A dark caption for the Shell's file dialog, which Windows draws dark otherwise (Look::NativeDark):
+ * Appearance has Windows draw the application dark whenever its palette is (isDarkPalette). Only the
+ * dialog's own window is touched: given dark mode, the windows of its navigation band paint their
+ * background white. Scopes may be nested on one thread; the outermost owns the hook. */
+class DarkCaption {
+public:
+	DarkCaption() : previous(current) {
+		current = this;
+		if(!previous) {
+			hook = ::SetWindowsHookEx(WH_CBT, hookProc, nullptr, ::GetCurrentThreadId());
+		}
+	}
+
+	~DarkCaption() {
+		if(hook) {
+			::UnhookWindowsHookEx(hook);
+		}
+		current = previous;
+	}
+
+	DarkCaption(const DarkCaption&) = delete;
+	DarkCaption& operator=(const DarkCaption&) = delete;
+
+private:
+	static LRESULT CALLBACK hookProc(int code, WPARAM wParam, LPARAM lParam) {
+		// A window is activated once it and its controls exist (see NativeDialogAppearance).
+		if(code == HCBT_ACTIVATE && current) {
+			apply(reinterpret_cast<HWND>(wParam));
+		}
+		return ::CallNextHookEx(nullptr, code, wParam, lParam);
+	}
+
+	static void apply(HWND window) {
+		// The file dialog holds its view in a DUIViewWndClassName window; message boxes and the
+		// question whether to replace a file, shown while it is open, don't.
+		TCHAR name[16] = { 0 };
+		::GetClassName(window, name, 16);
+		if(::lstrcmp(name, _T("#32770")) != 0 || (::GetWindowLongPtr(window, GWL_STYLE) & WS_CHILD) ||
+			!::FindWindowEx(window, nullptr, _T("DUIViewWndClassName"), nullptr))
+		{
+			return;
+		}
+		darkmode::allowForWindow(window, true);
+		darkmode::setDarkCaption(window, true);
+	}
+
+	HHOOK hook = nullptr;
+	DarkCaption* previous;
+	static thread_local DarkCaption* current;
+};
+
+thread_local DarkCaption* DarkCaption::current = nullptr;
 
 class FileDialogEventSink final : public IFileDialogEvents {
 public:
@@ -587,9 +669,20 @@ bool showFileDialogItems(const FileDialogOptions& options, std::vector<FileDialo
 		}
 	}
 
-	/* IFileDialog owns a DirectUI client surface. Preserve that composition while
-	 * NativeDialogAppearance themes the conventional frame and child controls. */
-	NativeDialogAppearance appearance(Application::instance().getAppearance(), true);
+	std::optional<NativeDialogAppearance> palette;
+	std::optional<DarkCaption> darkCaption;
+	switch(dialogLook()) {
+	case Look::Palette:
+		/* IFileDialog owns a DirectUI client surface. Preserve that composition while
+		 * NativeDialogAppearance themes the conventional frame and child controls. */
+		palette.emplace(Application::instance().getAppearance(), true);
+		break;
+	case Look::NativeDark:
+		darkCaption.emplace();
+		break;
+	case Look::Native:
+		break;
+	}
 	result = dialog->Show(options.owner);
 	if(adviseCookie) {
 		dialog->Unadvise(adviseCookie);
@@ -604,8 +697,16 @@ bool showFileDialogItems(const FileDialogOptions& options, std::vector<FileDialo
 	return collectDialogResults(options, dialog.get(), results);
 }
 
+void setThemedFileDialogs(bool enabled) {
+	themedFileDialogs = enabled;
+}
+
+bool getThemedFileDialogs() {
+	return themedFileDialogs;
+}
+
 bool showFileDialog(const FileDialogOptions& options, std::vector<tstring>& paths) {
-	if(Application::instance().getAppearance().isManual() && ThemedFileDialog::supports(options)) {
+	if(dialogLook() == Look::Palette && ThemedFileDialog::supports(options)) {
 		ThemedFileDialog dialog(options);
 		if(dialog.run() != IDOK) return false;
 		paths.assign(1, dialog.getPath());

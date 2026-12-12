@@ -83,7 +83,7 @@ showGen(0)
 void ThemesTab::build() {
 	{
 		auto group = addGroup(LEFT, T_("Theme"), IDH_STYLESPAGE);
-		auto cur = group->addChild(Grid::Seed(5, 1));
+		auto cur = group->addChild(Grid::Seed(6, 1));
 		cur->column(0).mode = GridInfo::FILL;
 
 		// Each selector keeps its content width; the row's last column takes the rest.
@@ -122,6 +122,10 @@ void ThemesTab::build() {
 		auto nativeDark = addCheck(cur, T_("Let Windows draw dark controls (Windows 10 1903 and later)"),
 			SettingsManager::THEME_NATIVE_DARK, IDH_SETTINGS_APPEARANCE_NATIVE_DARK);
 		nativeDark->setEnabled(dwt::Appearance::supportsNativeDark());
+		// Windows draws its file dialogs dark itself from the same version on; before, only DC++'s are dark.
+		auto themedFileDialogs = addCheck(cur, T_("Draw file dialogs in the theme's colors (Save As, Open, Browse)"),
+			SettingsManager::THEMED_FILE_DIALOGS, IDH_SETTINGS_APPEARANCE_THEMED_FILE_DIALOGS);
+		themedFileDialogs->setEnabled(dwt::Appearance::supportsNativeDark());
 		// Whether Windows draws dark changes with this option, the mode and Windows' own mode.
 		appearanceCallback = dwt::Application::instance().getAppearance().onChanged([this] { updateDialogBorders(); });
 		observingAppearance = true;

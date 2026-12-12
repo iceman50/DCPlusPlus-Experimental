@@ -20,6 +20,8 @@
 
 #include <win32/dialog/FilePickers.h>
 #include <dcpp/core/header/format.h>
+#include <dcpp/core/io/File.h>
+#include <dcpp/settings/SettingsManager.h>
 #include <win32/forward.h>
 #include <dcpp/util/Util.h>
 #include <dcpp/util/text/Text.h>
@@ -42,6 +44,21 @@ void addLastDir(const tstring& dir) {
 		lastDirs.erase(lastDirs.begin());
 	}
 	lastDirs.push_back(dir);
+
+	if(!dir.empty()) {
+		SettingsManager::getInstance()->set(SettingsManager::LAST_DOWNLOAD_TO_FOLDER, Text::fromT(dir));
+	}
+}
+
+tstring getDownloadToFolder() {
+	auto folder = SETTING(LAST_DOWNLOAD_TO_FOLDER);
+	if(folder.empty() || !File::isDirectory(folder)) {
+		folder = SETTING(DOWNLOAD_DIRECTORY);
+	}
+	if(!folder.empty() && folder.back() != PATH_SEPARATOR) {
+		folder += PATH_SEPARATOR;
+	}
+	return Text::toT(folder);
 }
 
 bool browseSaveFile(dwt::Widget* parent, tstring& file) {

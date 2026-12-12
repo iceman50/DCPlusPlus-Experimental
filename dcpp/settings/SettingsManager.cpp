@@ -101,7 +101,7 @@ const string SettingsManager::settingTags[] =
 	"SoundMainChat", "SoundPM", "SoundPMWindow", "SoundFinishedDL", "SoundFinishedFL", "LastSharedFolder",
 	"SharingSkiplistExtensions", "SharingSkiplistRegEx", "SharingSkiplistPaths", "WhitelistOpenURIs",
 	"ACFrameOrder", "ACFrameWidths", "MaxMindAccountID", "MaxMindLicenseKey", "GeoIPDownloadURL",
-	"NmdcEncoding", "LockPassword",
+	"NmdcEncoding", "LockPassword", "LastDownloadToFolder",
 	"SENTRY",
 	// Ints
 	"IncomingConnections", "IncomingConnections6", "OutgoingConnections", "InPort", "InPort6", 
@@ -183,6 +183,7 @@ const string SettingsManager::settingTags[] =
 	"LogHashedFiles", "LockOnMinimize", "LockOnStartup", "LockPasswordToExit",
 	"AllowPrivatePeers",
 	"SkipCloneSources",
+	"ThemedFileDialogs",
 	"SENTRY",
 	// Int64
 	"TotalUpload", "TotalDownload", "SharingSkiplistMinSize", "SharingSkiplistMaxSize", "GeoIPLastSuccess", "GeoIPLastAttempt",
@@ -337,6 +338,7 @@ SettingsManager::SettingsManager() {
 	// Hubs on a public address may not send peers to private LAN addresses unless allowed.
 	setDefault(ALLOW_PRIVATE_PEERS, false);
 	setDefault(SKIP_CLONE_SOURCES, false);
+	setDefault(THEMED_FILE_DIALOGS, false);
 	setDefault(ENABLE_RTF_TEMP_SHARES, true);
 	setDefault(RTF_DROPPED_IMAGES_INLINE, true);
 	setDefault(LOG_DIRECTORY, Util::getPath(Util::PATH_USER_LOCAL) + "Logs" PATH_SEPARATOR_STR);
@@ -516,6 +518,7 @@ SettingsManager::SettingsManager() {
 	setDefault(ALWAYS_CCPM, false);
 	setDefault(DONT_LOG_CCPM, false);
 	setDefault(LAST_SHARED_FOLDER, Util::emptyString);
+	setDefault(LAST_DOWNLOAD_TO_FOLDER, Util::emptyString);
 	setDefault(SHARING_SKIPLIST_EXTENSIONS, Util::emptyString);
 	setDefault(SHARING_SKIPLIST_REGEX, Util::emptyString);
 	setDefault(SHARING_SKIPLIST_PATHS, Util::emptyString);

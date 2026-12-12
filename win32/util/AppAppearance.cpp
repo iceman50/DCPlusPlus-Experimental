@@ -29,6 +29,7 @@
 #include <dwt/Appearance.h>
 #include <dwt/Application.h>
 #include <dwt/resources/Brush.h>
+#include <dwt/util/win32/FileDialog.h>
 #include <win32/RichTextBox.h>
 #include <win32/resource.h>
 
@@ -113,6 +114,7 @@ void updateApplicationColors() {
 void init() {
 	auto& appearance = dwt::Application::instance().getAppearance();
 	appearance.setDialogBorders(SETTING(THEMED_DIALOG_BORDERS));
+	dwt::util::win32::setThemedFileDialogs(SETTING(THEMED_FILE_DIALOGS));
 	IconManager::initialize();
 	appearance.configure(themeMode(), themePalette(), themeRendering());
 
@@ -172,6 +174,7 @@ void refreshTheme() {
 	auto& appearance = dwt::Application::instance().getAppearance();
 	dwt::Appearance::UpdateScope update(appearance);
 	appearance.setDialogBorders(SETTING(THEMED_DIALOG_BORDERS));
+	dwt::util::win32::setThemedFileDialogs(SETTING(THEMED_FILE_DIALOGS));
 	appearance.configure(themeMode(), themePalette(), themeRendering());
 }
 

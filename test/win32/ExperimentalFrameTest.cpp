@@ -50,12 +50,14 @@
 #include <dwt/widgets/Table.h>
 #include <dwt/widgets/Tree.h>
 #include <dwt/widgets/Window.h>
+#include <dwt/util/win32/FileDialog.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <stdexcept>
+#include <thread>
 
 const UINT SingleInstance::WMU_WHERE_ARE_YOU = WM_APP + 190;
 
@@ -542,6 +544,25 @@ void changesApplyAtOnce(dwt::Window* window, dwt::Application& app, const string
 			check(!appearance.isNativeDark() && IsWindowEnabled(borders), "Dialog borders stayed unavailable");
 			settings->set(SettingsManager::THEME_MODE, mode);
 			AppAppearance::refreshTheme();
+		}
+	}
+
+	// DC++'s look for file dialogs is an option only where Windows draws its own dark; it applies to the next dialog.
+	{
+		auto themed = findCaption(frame->handle(), L"Draw file dialogs in the theme's colors (Save As, Open, Browse)");
+		check(themed != nullptr, "The file dialog option is missing");
+		showTab(frame, themed);
+		check((IsWindowEnabled(themed) != FALSE) == dwt::Appearance::supportsNativeDark(),
+			"The file dialog option can be chosen where Windows can't draw its dialogs dark, or not where it can");
+		check(!settings->get(SettingsManager::THEMED_FILE_DIALOGS) && !dwt::util::win32::getThemedFileDialogs(),
+			"File dialogs did not start as Windows draws them");
+		if(dwt::Appearance::supportsNativeDark()) {
+			click(themed);
+			check(settings->get(SettingsManager::THEMED_FILE_DIALOGS), "Clicking the file dialog option did not set it");
+			check(dwt::util::win32::getThemedFileDialogs(), "The file dialog option did not apply at once");
+			click(themed);
+			check(!settings->get(SettingsManager::THEMED_FILE_DIALOGS), "Clicking the file dialog option again did not clear it");
+			check(!dwt::util::win32::getThemedFileDialogs(), "The file dialog option did not apply at once");
 		}
 	}
 

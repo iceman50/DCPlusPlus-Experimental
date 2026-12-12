@@ -47,6 +47,15 @@ struct FileDialogDefaults {
 };
 void setFileDialogDefaults(const FileDialogDefaults& defaults);
 
+/** Whether file dialogs keep DWT's look while the appearance paints with a palette
+ * (Appearance::isManual()): ThemedFileDialog for a plain Save As, the Shell's dialog painted with
+ * the palette otherwise. Off (the default), from Windows 10 1903 on, the Shell's dialogs are shown
+ * as Windows draws them, dark while the palette and Windows are both dark. A dark palette while
+ * Windows is light keeps DWT's look, since Windows then draws its dialogs light. Before 1903
+ * DWT's look is always used. */
+void setThemedFileDialogs(bool enabled);
+bool getThemedFileDialogs();
+
 struct FileDialogControlItem {
 	FileDialogControlItem(DWORD id_, const tstring& label_) :
 		id(id_), label(label_) { }

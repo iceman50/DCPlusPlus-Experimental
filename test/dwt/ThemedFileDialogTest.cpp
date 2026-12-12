@@ -360,7 +360,9 @@ int dwtMain(dwt::Application& app) {
 			check(dialog.getPath() == downloads + L"\\Subfolder\\typed.txt", "Typed relative save path lost its directory");
 			DestroyWindow(dialog.handle());
 		}
-		// Public API must choose the themed renderer itself, including without an owner.
+		// Public API must choose the themed renderer itself, including without an owner. From
+		// Windows 10 1903 on that takes the preference (FileDialogTest covers it being off).
+		dwt::util::win32::setThemedFileDialogs(true);
 		for(bool cancel : { false, true }) {
 			automaticSeen = false;
 			automaticCancel = cancel;

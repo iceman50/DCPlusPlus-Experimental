@@ -9,6 +9,7 @@
 #include <win32/ChatText.h>
 #include <win32/util/LinkActions.h>
 #include <win32/dialog/ParamDlg.h>
+#include <win32/dialog/FilePickers.h>
 #include <win32/settings/BandwidthLimitPage.h>
 #include <win32/settings/ExpertsPage.h>
 #include <dcpp/user/CID.h>
@@ -50,6 +51,30 @@ void check(bool condition, const char* message) {
 BOOL CALLBACK collectLimitControls(HWND hwnd, LPARAM data) {
 	reinterpret_cast<std::vector<HWND>*>(data)->push_back(hwnd);
 	return TRUE;
+}
+
+void downloadToFolder() {
+	auto settings = SettingsManager::getInstance();
+	const auto base = Util::getPath(Util::PATH_USER_CONFIG);
+	const auto downloads = base + "downloads\\";
+	const auto chosen = base + "chosen\\";
+	File::ensureDirectory(downloads);
+	File::ensureDirectory(chosen);
+	RemoveDirectoryW(Text::toT(base + "gone").c_str());
+	settings->set(SettingsManager::DOWNLOAD_DIRECTORY, downloads);
+	settings->set(SettingsManager::LAST_DOWNLOAD_TO_FOLDER, Util::emptyString);
+	check(FilePickers::getDownloadToFolder() == Text::toT(downloads), "Download to > Browse did not start in the download folder");
+
+	FilePickers::addLastDir(Text::toT(chosen));
+	check(settings->get(SettingsManager::LAST_DOWNLOAD_TO_FOLDER) == chosen, "The folder chosen in Download to > Browse was not saved");
+	check(FilePickers::getDownloadToFolder() == Text::toT(chosen), "Download to > Browse did not start in the last folder chosen");
+	check(!FilePickers::lastDirs.empty() && FilePickers::lastDirs.back() == Text::toT(chosen), "The chosen folder is missing from the Download to menu");
+
+	settings->set(SettingsManager::LAST_DOWNLOAD_TO_FOLDER, base + "chosen");
+	check(FilePickers::getDownloadToFolder() == Text::toT(chosen), "A remembered folder without a closing separator was not completed");
+
+	settings->set(SettingsManager::LAST_DOWNLOAD_TO_FOLDER, base + "gone\\");
+	check(FilePickers::getDownloadToFolder() == Text::toT(downloads), "Download to > Browse started in a folder that no longer exists");
 }
 
 void manualLimitControls() {
@@ -291,6 +316,7 @@ int dwtMain(dwt::Application&) {
 		ClientManager::newInstance();
 		tableSettings();
 		chatAndLinks();
+		downloadToFolder();
 		manualLimitControls();
 		dialogBorderPreference();
 		privateIdCanBeRegenerated();

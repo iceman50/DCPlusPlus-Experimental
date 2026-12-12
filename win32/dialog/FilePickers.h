@@ -25,7 +25,12 @@
 #include <vector>
 namespace FilePickers {
 extern std::vector<dwt::tstring> lastDirs;
+/** Remember a folder chosen in a "Download to > Browse..." dialog: the Download to menus list it
+for this session, and the next of those dialogs starts in it, after a restart as well. */
 void addLastDir(const dwt::tstring& dir);
+/** The folder a "Download to > Browse..." dialog starts in: the last one chosen in such a dialog
+while it still exists, otherwise the download folder. Ends with a path separator. */
+dwt::tstring getDownloadToFolder();
 bool browseSaveFile(dwt::Widget* parent, dwt::tstring& file);
 bool browseFileList(dwt::Widget* parent, dwt::tstring& file);
 }

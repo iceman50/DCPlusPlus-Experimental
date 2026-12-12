@@ -27,6 +27,7 @@
 
 #include <dwt/Application.h>
 #include <dwt/Appearance.h>
+#include <dwt/util/win32/FileDialog.h>
 #include <dwt/widgets/Grid.h>
 #include <dwt/widgets/TabView.h>
 
@@ -258,6 +259,9 @@ void ExperimentalFrame::changed(int setting) {
 		break;
 	case SettingsManager::THEME_NATIVE_DARK:
 		AppAppearance::refreshTheme();
+		break;
+	case SettingsManager::THEMED_FILE_DIALOGS:
+		dwt::util::win32::setThemedFileDialogs(SETTING(THEMED_FILE_DIALOGS));
 		break;
 	case SettingsManager::ENABLE_RICH_TEXT:
 	case SettingsManager::ENABLE_RTF_TEMP_SHARES:

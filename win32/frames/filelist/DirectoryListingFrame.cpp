@@ -1093,7 +1093,7 @@ void DirectoryListingFrame::handleDownloadBrowse() {
 	if(usingDirMenu) {
 		ItemInfo* ii = dirs->getSelectedData();
 		if(ii) {
-			tstring target = Text::toT(SETTING(DOWNLOAD_DIRECTORY));
+			tstring target = FilePickers::getDownloadToFolder();
 			if(FolderDialog(this).open(target)) {
 				FilePickers::addLastDir(target);
 				download(ii, Text::fromT(target));
@@ -1104,13 +1104,13 @@ void DirectoryListingFrame::handleDownloadBrowse() {
 			ItemInfo* ii = files->getSelectedData();
 			try {
 				if(ii->type == ItemInfo::FILE) {
-					tstring target = Text::toT(SETTING(DOWNLOAD_DIRECTORY)) + ii->getText(COLUMN_FILENAME);
+					tstring target = FilePickers::getDownloadToFolder() + ii->getText(COLUMN_FILENAME);
 					if(SaveDialog(this).open(target)) {
 						FilePickers::addLastDir(Util::getFilePath(target));
 						dl->download(ii->file, Text::fromT(target), false, KeyState::isShift());
 					}
 				} else {
-					tstring target = Text::toT(SETTING(DOWNLOAD_DIRECTORY));
+					tstring target = FilePickers::getDownloadToFolder();
 					if(FolderDialog(this).open(target)) {
 						FilePickers::addLastDir(target);
 						dl->download(ii->dir, Text::fromT(target), KeyState::isShift());
@@ -1120,7 +1120,7 @@ void DirectoryListingFrame::handleDownloadBrowse() {
 				status->setText(STATUS_STATUS, Text::toT(e.getError()));
 			}
 		} else {
-			tstring target = Text::toT(SETTING(DOWNLOAD_DIRECTORY));
+			tstring target = FilePickers::getDownloadToFolder();
 			if(FolderDialog(this).open(target)) {
 				FilePickers::addLastDir(target);
 				downloadFiles(Text::fromT(target));
