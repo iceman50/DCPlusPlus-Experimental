@@ -117,10 +117,27 @@ public:
 	/**
 	 * @param aDirectory Physical directory location
 	 * @param aName Virtual name
+	 * @param defaultShare Whether the folder is in the default share. A virtual folder is shared
+	 * only with all of its folders, so a folder joining a virtual name takes on whether the name is
+	 * in the default share, and one that is out of it takes the name out with it. Unset, the
+	 * folder is in it unless its virtual name is not.
 	 */
-	void addDirectory(const string& realPath, const string &virtualName);
+	void addDirectory(const string& realPath, const string &virtualName, optional<bool> defaultShare = nullopt);
 	void removeDirectory(const string& realPath);
+	/** The folder keeps whether it is in the default share (see addDirectory). */
 	void renameDirectory(const string& realPath, const string& virtualName);
+
+	/** Whether a shared folder is in the default share: what hubs share when neither their favorite
+	 * nor its favorite hub group has a share profile. Every folder is, until taken out of it. */
+	bool isDefaultShare(const string& realPath) const noexcept;
+	/** Whether a file or folder is in a shared folder that is in the default share. */
+	bool isInDefaultShare(const string& realPath) const noexcept;
+	/** Put the folders shared under a virtual name in the default share or take them out of it,
+	 * together (see addDirectory). Returns the folders that changed. */
+	StringList setDefaultShare(const string& virtualName, bool share);
+	/** The size and files of the default share. */
+	int64_t getDefaultShareSize() const;
+	size_t getDefaultSharedFiles() const;
 
 	string toVirtual(const TTHValue& tth) const;
 	/* The functions below that take a hub and a user answer that user on that hub.
@@ -426,6 +443,23 @@ private:
 	/** Map real name to virtual name - multiple real names may be mapped to a single virtual one.
 	The map is sorted to make sure conflicts are always resolved in the same order when merging. */
 	map<string, string> shares;
+	/** The shared folders (keys of shares) out of the default share. All folders of a virtual
+	 * name are in it or none. Guarded by cs. */
+	std::set<string> notDefaultShare;
+	/** What hubs without a share profile get: everything, or the folders in the default share.
+	 * Rebuilt (cs held exclusively) whenever shares or notDefaultShare change. getShareAccess
+	 * runs before the share lock is taken, so it reads this under defaultShareCs alone. */
+	ShareAccess defaultShareAccess { true, { } };
+	mutable FastCriticalSection defaultShareCs;
+	/** Requires cs held exclusively. */
+	void updateDefaultShareAccess();
+	/** Whether the folders shared under a virtual name, other than `except`, are in the default
+	 * share; unset when there are none. Requires cs. */
+	optional<bool> getVirtualDefaultShare(const string& virtualName, const string& except) const;
+	/** Put the folders of a virtual name in or out of the default share; adds the ones that
+	 * changed to `changed`. Requires cs held exclusively. */
+	void setVirtualDefaultShare(const string& virtualName, bool share, StringList& changed);
+	ShareAccess getDefaultShareAccess() const;
 	/** Share roots registered but not yet scanned. They are scanned by the refresh thread, so
 	 * adding a large folder doesn't block the caller (the settings dialog). Guarded by cs. */
 	StringList pendingDirectories;

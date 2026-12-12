@@ -94,19 +94,27 @@ public:
 	bool isFavoriteHub(const std::string& aUrl);
 	FavoriteHubEntryPtr getFavoriteHubEntry(const string& aServer) const;
 	/**
-	 * Return true when the favorite has an explicit share profile. An empty
-	 * returned set is meaningful and represents a valid, empty file list.
+	 * Return true when the favorite has a share profile, its own or its favorite hub group's.
+	 * An empty returned set is meaningful and represents a valid, empty file list.
 	 * Network threads call this for every search and upload, so the profile of
 	 * any favorite for the hub applies however its address is written, and an
 	 * address a favorite had earlier in this session keeps that favorite's profile.
 	 */
 	bool getHubShareDirectories(const string& aServer, std::set<string>& directories) const;
-	/** The favorites whose share profile has every one of these shared folders, so that they share
+	/** The share profile a favorite uses: its own, or else its favorite hub group's. False when it
+	 * has neither, and shares the default share. */
+	bool getEffectiveShareProfile(const FavoriteHubEntry& entry, std::set<string>& directories) const;
+	/** The favorites whose own share profile has every one of these shared folders, so that they share
 	 * the virtual folder the folders make up. None for an empty list. */
 	FavoriteHubEntryList getShareProfilesWith(const StringList& directories) const;
+	/** The same for the share profiles of the favorite hub groups: their names. */
+	StringList getGroupShareProfilesWith(const StringList& directories) const;
 	/** Add a shared folder to a favorite's share profile; nothing for a favorite that is gone or
 	 * has no profile. */
 	void addShareDirectory(FavoriteHubEntry* entry, const string& directory);
+	/** Add a shared folder to a favorite hub group's share profile; nothing for a group that is gone
+	 * or has no profile. */
+	void addGroupShareDirectory(const string& group, const string& directory);
 	/** Change a favorite hub while holding the favorites lock, then save. Share
 	 * lookups on network threads never see a half-changed entry. An entry that is
 	 * not stored yet is just changed (and not saved). */
@@ -119,8 +127,12 @@ public:
 	void mergeHubSettings(const FavoriteHubEntry& entry, HubSettings& settings) const;
 
 // Favorite hub groups
+	/** Changed on the GUI thread only, which reads them without the lock. */
 	const FavHubGroups& getFavHubGroups() const { return favHubGroups; }
-	void setFavHubGroups(const FavHubGroups& favHubGroups_) { favHubGroups = favHubGroups_; }
+	void setFavHubGroups(const FavHubGroups& favHubGroups_);
+	/** Rename a group and move its hubs along at once, so that they never lose its share profile.
+	 * A group already named newName is replaced. */
+	void renameFavHubGroup(const string& oldName, const string& newName);
 
 	FavoriteHubEntryList getFavoriteHubs(const string& group) const;
 
@@ -168,6 +180,8 @@ private:
 	};
 	std::vector<PreviousServer> previousServers;
 	void rebuildServerKeys();
+	/** The share profile a favorite uses (its own or its group's); null for none. Requires cs. */
+	const ShareProfileSettings* getShareProfile(const FavoriteHubEntry& hub) const;
 	FavHubGroups favHubGroups;
 	StringPairList favoriteDirs;
 	UserCommand::List userCommands;

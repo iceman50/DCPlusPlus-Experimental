@@ -134,4 +134,30 @@ void HubSettings::save(SimpleXML& xml) const {
 	}
 }
 
+void ShareProfileSettings::loadShareProfile(SimpleXML& xml) {
+	if(!xml.getBoolChildAttrib("ShareProfile")) {
+		clearShareProfile();
+		return;
+	}
+
+	std::set<string> directories;
+	for(const auto& path: xml.getChildDataList("ShareDirectory")) {
+		if(!path.empty()) {
+			directories.insert(path);
+		}
+	}
+	setShareDirectories(directories);
+}
+
+void ShareProfileSettings::saveShareProfile(SimpleXML& xml) const {
+	if(!hasShareProfile()) {
+		return;
+	}
+
+	xml.addChildAttrib("ShareProfile", true);
+	for(const auto& path: getShareDirectories()) {
+		xml.addChildTag("ShareDirectory", path);
+	}
+}
+
 } // namespace dcpp

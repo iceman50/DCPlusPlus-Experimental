@@ -25,7 +25,14 @@
 
 namespace dcpp {
 
-typedef std::unordered_map<string, HubSettings> FavHubGroups;
+/** A favorite hub group: settings for its hubs that they don't set themselves, and the share
+profile of those that have none of their own. */
+struct FavHubGroupSettings : HubSettings, ShareProfileSettings {
+	FavHubGroupSettings() { }
+	FavHubGroupSettings(const HubSettings& settings) : HubSettings(settings) { }
+};
+
+typedef std::unordered_map<string, FavHubGroupSettings> FavHubGroups;
 typedef FavHubGroups::value_type FavHubGroup;
 
 } // namespace dcpp

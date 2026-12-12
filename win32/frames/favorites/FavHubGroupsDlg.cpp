@@ -22,8 +22,11 @@
 #include <win32/components/TableLayout.h>
 #include <win32/util/HelpService.h>
 #include <win32/frames/favorites/FavHubGroupsDlg.h>
+#include <win32/components/ShareProfileBox.h>
 
+#include <dcpp/connection/ConnectionManager.h>
 #include <dcpp/favorites/FavoriteManager.h>
+#include <dcpp/hub/ClientManager.h>
 #include <dcpp/core/header/format.h>
 #include <dcpp/core/version.h>
 
@@ -70,7 +73,7 @@ FavHubGroupsDlg::~FavHubGroupsDlg() {
 }
 
 int FavHubGroupsDlg::run() {
-	create(Seed(dwt::Point(450, 450), DS_CONTEXTHELP));
+	create(Seed(dwt::Point(880, 540), DS_CONTEXTHELP));
 	return show();
 }
 
@@ -117,7 +120,12 @@ bool FavHubGroupsDlg::handleInitDialog() {
 	}
 
 	{
-		properties = grid->addChild(GroupBox::Seed(T_("Group properties")));
+		auto row = grid->addChild(Grid::Seed(1, 2));
+		row->column(0).mode = GridInfo::FILL;
+		row->column(1).mode = GridInfo::FILL;
+		row->row(0).align = GridInfo::STRETCH;
+
+		properties = row->addChild(GroupBox::Seed(T_("Group properties")));
 		auto cur = properties->addChild(Grid::Seed(3, 1));
 		cur->column(0).mode = GridInfo::FILL;
 
@@ -189,6 +197,11 @@ bool FavHubGroupsDlg::handleInitDialog() {
 			DialogControls::fillTriboolCombo(allowPrivatePeers);
 			allowPrivatePeers->setSelected(0);
 		}
+
+		// The hubs of the group that have no share profile of their own share this one.
+		shareProfile = std::make_unique<ShareProfileBox>(row, 0);
+		shareProfile->getBox()->setHelpId(IDH_FAV_HUB_GROUPS_SHARE);
+		shareProfile->setInherited(T_("Use the default share on the hubs of this group"), std::nullopt);
 	}
 
 	{
@@ -204,6 +217,10 @@ bool FavHubGroupsDlg::handleInitDialog() {
 	}
 
 	TableLayout::makeColumns(groups, columns, COLUMN_LAST);
+
+	for(auto hub: FavoriteManager::getInstance()->getFavoriteHubs()) {
+		initialProfiles[hub] = getShareProfile(*hub);
+	}
 
 	{
 		HoldRedraw hold { groups };
@@ -242,7 +259,7 @@ void FavHubGroupsDlg::handleSelectionChanged() {
 	remove->setEnabled(selected > 0);
 
 	tstring text;
-	HubSettings settings;
+	FavHubGroupSettings settings;
 	if(selected == 1) {
 		const FavHubGroup& group = groups->getSelectedData()->group;
 		text = Text::toT(group.first);
@@ -258,6 +275,8 @@ void FavHubGroupsDlg::handleSelectionChanged() {
 	favShowJoins->setSelected(toInt(settings.get(HubSettings::FavShowJoins)));
 	logMainChat->setSelected(toInt(settings.get(HubSettings::LogMainChat)));
 	allowPrivatePeers->setSelected(toInt(settings.get(HubSettings::AllowPrivatePeers)));
+	shareProfile->setProfile(settings.hasShareProfile() ?
+		std::optional<std::set<string>>(settings.getShareDirectories()) : std::nullopt);
 }
 
 void FavHubGroupsDlg::handleAdd() {
@@ -279,9 +298,9 @@ void FavHubGroupsDlg::handleUpdate() {
 
 	string oldName = groups->getData(selected)->group.first;
 	if(name != Text::toT(oldName)) {
-		// name of the group changed; propagate the change to hubs that are in this group
-		for(auto& i: FavoriteManager::getInstance()->getFavoriteHubs(oldName))
-			i->setGroup(Text::fromT(name));
+		// The hubs of the group move along with its settings at once, so that they never share
+		// what the group's share profile doesn't have.
+		FavoriteManager::getInstance()->renameFavHubGroup(oldName, Text::fromT(name));
 	}
 
 	HoldRedraw hold { groups };
@@ -295,10 +314,36 @@ void FavHubGroupsDlg::handleRemove() {
 }
 
 void FavHubGroupsDlg::handleClose() {
-	FavoriteManager::getInstance()->setFavHubGroups(groups->forEachT(GroupCollector()).groups);
-	FavoriteManager::getInstance()->save();
+	auto fm = FavoriteManager::getInstance();
+	fm->setFavHubGroups(groups->forEachT(GroupCollector()).groups);
+	fm->save();
+
+	// Transfers that started under the share a hub had stop; new requests use the new one.
+	bool changed = false;
+	for(auto hub: fm->getFavoriteHubs()) {
+		auto initial = initialProfiles.find(hub);
+		if(initial == initialProfiles.end() || initial->second == getShareProfile(*hub)) {
+			continue;
+		}
+		changed = true;
+		ConnectionManager::getInstance()->disconnectUploads(hub->getServer());
+		for(const auto& failover: hub->getFailoverServers()) {
+			ConnectionManager::getInstance()->disconnectUploads(failover);
+		}
+	}
+	if(changed) {
+		ClientManager::getInstance()->infoUpdated();
+	}
 
 	endDialog(IDOK);
+}
+
+std::optional<std::set<string>> FavHubGroupsDlg::getShareProfile(const FavoriteHubEntry& entry) {
+	std::set<string> directories;
+	if(FavoriteManager::getInstance()->getEffectiveShareProfile(entry, directories)) {
+		return directories;
+	}
+	return std::nullopt;
 }
 
 void FavHubGroupsDlg::add(const FavHubGroup& group, bool ensureVisible) {
@@ -307,12 +352,12 @@ void FavHubGroupsDlg::add(const FavHubGroup& group, bool ensureVisible) {
 		groups->ensureVisible(pos);
 }
 
-void FavHubGroupsDlg::add(const tstring& name, HubSettings&& settings) {
+void FavHubGroupsDlg::add(const tstring& name, FavHubGroupSettings&& settings) {
 	add(FavHubGroup(Text::fromT(name), move(settings)));
 }
 
-HubSettings FavHubGroupsDlg::getSettings() const {
-	HubSettings settings;
+FavHubGroupSettings FavHubGroupsDlg::getSettings() const {
+	FavHubGroupSettings settings;
 	settings.get(HubSettings::Nick) = Text::fromT(nick->getText());
 	settings.get(HubSettings::Description) = Text::fromT(description->getText());
 	settings.get(HubSettings::Email) = Text::fromT(email->getText());
@@ -322,6 +367,9 @@ HubSettings FavHubGroupsDlg::getSettings() const {
 	settings.get(HubSettings::FavShowJoins) = to3bool(favShowJoins->getSelected());
 	settings.get(HubSettings::LogMainChat) = to3bool(logMainChat->getSelected());
 	settings.get(HubSettings::AllowPrivatePeers) = to3bool(allowPrivatePeers->getSelected());
+	if(auto profile = shareProfile->getProfile()) {
+		settings.setShareDirectories(*profile);
+	}
 	return settings;
 }
 
@@ -359,7 +407,7 @@ void FavHubGroupsDlg::removeGroup(const GroupInfo* group) {
 			if(removeChildren && j != parentEntry)
 				FavoriteManager::getInstance()->removeFavorite(j);
 			else
-				j->setGroup("");
+				FavoriteManager::getInstance()->editFavorite(j, [](FavoriteHubEntry& e) { e.setGroup(""); });
 		}
 	}
 	groups->erase(group);

@@ -252,9 +252,98 @@ ShareManager::ShareAccess ShareManager::getShareAccess(const string& hubUrl) con
 	}
 
 	if(!FavoriteManager::getInstance()->getHubShareDirectories(hubUrl, access.directories)) {
-		access.unrestricted = true;
+		access = getDefaultShareAccess();
 	}
 	return access;
+}
+
+ShareManager::ShareAccess ShareManager::getDefaultShareAccess() const {
+	FastLock l(defaultShareCs);
+	return defaultShareAccess;
+}
+
+void ShareManager::updateDefaultShareAccess() {
+	// Sharing every folder stays the unrestricted access, so its file list and totals are the
+	// full share's.
+	ShareAccess access { true, { } };
+	if(!notDefaultShare.empty()) {
+		access.unrestricted = false;
+		for(const auto& share: shares) {
+			if(notDefaultShare.find(share.first) == notDefaultShare.end()) {
+				access.directories.insert(share.first);
+			}
+		}
+	}
+
+	FastLock l(defaultShareCs);
+	defaultShareAccess = std::move(access);
+}
+
+optional<bool> ShareManager::getVirtualDefaultShare(const string& virtualName, const string& except) const {
+	for(const auto& share: shares) {
+		if(share.first != except && Util::stricmp(share.second, virtualName) == 0) {
+			return notDefaultShare.find(share.first) == notDefaultShare.end();
+		}
+	}
+	return nullopt;
+}
+
+void ShareManager::setVirtualDefaultShare(const string& virtualName, bool share, StringList& changed) {
+	for(const auto& i: shares) {
+		if(Util::stricmp(i.second, virtualName) != 0) {
+			continue;
+		}
+		if(share ? notDefaultShare.erase(i.first) > 0 : notDefaultShare.insert(i.first).second) {
+			changed.push_back(i.first);
+		}
+	}
+}
+
+bool ShareManager::isDefaultShare(const string& realPath) const noexcept {
+	RLock l(cs);
+	for(const auto& share: shares) {
+		if(Util::stricmp(share.first, realPath) == 0) {
+			return notDefaultShare.find(share.first) == notDefaultShare.end();
+		}
+	}
+	return false;
+}
+
+bool ShareManager::isInDefaultShare(const string& realPath) const noexcept {
+	RLock l(cs);
+	for(const auto& share: shares) {
+		if(Util::strnicmp(realPath, share.first, share.first.size()) == 0 ||
+			Util::stricmp(realPath + PATH_SEPARATOR, share.first) == 0)
+		{
+			return notDefaultShare.find(share.first) == notDefaultShare.end();
+		}
+	}
+	return false;
+}
+
+StringList ShareManager::setDefaultShare(const string& virtualName, bool share) {
+	StringList changed;
+	{
+		WLock l(cs);
+		setVirtualDefaultShare(virtualName, share, changed);
+		if(!changed.empty()) {
+			updateDefaultShareAccess();
+		}
+	}
+
+	return changed;
+}
+
+int64_t ShareManager::getDefaultShareSize() const {
+	auto access = getDefaultShareAccess();
+	RLock l(cs);
+	return getTotals(access).size;
+}
+
+size_t ShareManager::getDefaultSharedFiles() const {
+	auto access = getDefaultShareAccess();
+	RLock l(cs);
+	return getTotals(access).files;
 }
 
 bool ShareManager::hasCustomShare(const string& hubUrl) const {
@@ -1191,6 +1280,10 @@ void ShareManager::load(SimpleXML& aXml) {
 
 			const string& virtualName = aXml.getChildAttrib("Virtual");
 			string vName = validateVirtual(virtualName.empty() ? Util::getLastDir(realPath) : virtualName);
+			// Only folders out of the default share say so; older versions share them everywhere.
+			if(aXml.getChildAttrib("DefaultShare") == "0") {
+				notDefaultShare.insert(realPath);
+			}
 			shares[move(realPath)] = vName;
 			if(directories.find(vName) == directories.end()) {
 				directories[vName] = Directory::create(vName);
@@ -1198,6 +1291,16 @@ void ShareManager::load(SimpleXML& aXml) {
 		}
 		aXml.stepOut();
 	}
+
+	// A virtual folder is shared only with all of its folders: one folder out of the default
+	// share takes its whole virtual name out.
+	StringList changed;
+	for(const auto& share: shares) {
+		if(notDefaultShare.find(share.first) != notDefaultShare.end()) {
+			setVirtualDefaultShare(share.second, false, changed);
+		}
+	}
+	updateDefaultShareAccess();
 }
 
 void ShareManager::save(SimpleXML& aXml) {
@@ -1208,11 +1311,14 @@ void ShareManager::save(SimpleXML& aXml) {
 	for(auto& i: shares) {
 		aXml.addTag("Directory", i.first);
 		aXml.addChildAttrib("Virtual", i.second);
+		if(notDefaultShare.find(i.first) != notDefaultShare.end()) {
+			aXml.addChildAttrib("DefaultShare", false);
+		}
 	}
 	aXml.stepOut();
 }
 
-void ShareManager::addDirectory(const string& realPath, const string& virtualName) {
+void ShareManager::addDirectory(const string& realPath, const string& virtualName, optional<bool> defaultShare) {
 	if(pft::isPrivatePath(realPath))
 		throw ShareException("Private Send storage cannot be shared");
 	if(realPath.empty() || virtualName.empty()) {
@@ -1228,6 +1334,7 @@ void ShareManager::addDirectory(const string& realPath, const string& virtualNam
 	}
 
 	string vName = validateVirtual(virtualName);
+	StringList changed;
 	{
 		WLock l(cs);
 
@@ -1241,9 +1348,19 @@ void ShareManager::addDirectory(const string& realPath, const string& virtualNam
 			}
 		}
 
+		// A folder joining a virtual name is in the default share only when the name is and the
+		// folder may be; one out of it takes the whole name out, so it never shares the folder.
+		const auto virtualDefault = getVirtualDefaultShare(vName, realPath);
+		const bool inDefault = virtualDefault.value_or(true) && defaultShare.value_or(true);
+
 		// Scanning a large folder can take hours. Register it now and let the refresh thread
 		// build its tree, so the caller (the settings dialog) returns at once.
-		shares[realPath] = move(vName);
+		shares[realPath] = vName;
+		if(!inDefault) {
+			setVirtualDefaultShare(vName, false, changed);
+			changed.erase(std::remove(changed.begin(), changed.end(), realPath), changed.end());
+		}
+		updateDefaultShareAccess();
 		pendingDirectories.push_back(realPath);
 		setDirty();
 	}
@@ -1449,6 +1566,8 @@ void ShareManager::removeDirectory(const string& realPath) {
 		directories.erase(vName);
 
 		shares.erase(i);
+		notDefaultShare.erase(realPath);
+		updateDefaultShareAccess();
 		pendingDirectories.erase(std::remove(pendingDirectories.begin(), pendingDirectories.end(), realPath), pendingDirectories.end());
 
 		// Other folders shared under the same virtual name were part of the removed tree. Rescan them
@@ -1474,8 +1593,13 @@ void ShareManager::removeDirectory(const string& realPath) {
 }
 
 void ShareManager::renameDirectory(const string& realPath, const string& virtualName) {
+	bool defaultShare;
+	{
+		RLock l(cs);
+		defaultShare = notDefaultShare.find(realPath) == notDefaultShare.end();
+	}
 	removeDirectory(realPath);
-	addDirectory(realPath, virtualName);
+	addDirectory(realPath, virtualName, defaultShare);
 }
 
 int64_t ShareManager::getShareSize(const string& realPath) const noexcept {

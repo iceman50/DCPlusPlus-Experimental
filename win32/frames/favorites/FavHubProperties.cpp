@@ -23,6 +23,7 @@
 #include <win32/util/Encodings.h>
 #include <win32/util/HelpService.h>
 #include <win32/frames/favorites/FavHubProperties.h>
+#include <win32/components/ShareProfileBox.h>
 
 #include <dcpp/favorites/FavoriteManager.h>
 #include <dcpp/favorites/HubEntry.h>
@@ -63,9 +64,6 @@ logMainChat(0),
 allowPrivatePeers(nullptr),
 userIconSize(nullptr),
 groups(0),
-defaultShare(0),
-shareFolders(0),
-updatingShareFolders(false),
 entry(_entry)
 {
 	onInitDialog([this] { return handleInitDialog(); });
@@ -226,71 +224,19 @@ bool FavHubProperties::handleInitDialog() {
 		manage->onClicked([this] { handleGroups(); });
 	}
 
-	{
-		auto group = grid->addChild(GroupBox::Seed(T_("Shared folders")));
-		grid->setWidget(group, 4, 0, 1, 2);
-
-		auto cur = group->addChild(Grid::Seed(2, 1));
-		cur->column(0).mode = GridInfo::FILL;
-		cur->row(1).mode = GridInfo::STATIC;
-		cur->row(1).size = 180;
-		cur->row(1).align = GridInfo::STRETCH;
-
-		defaultShare = cur->addChild(CheckBox::Seed(T_("Use the default share on this hub")));
-		defaultShare->setChecked(!entry->hasShareProfile());
-
-		dwt::Tree::Seed seed;
-		seed.checkBoxes = true;
-		seed.style |= TVS_HASBUTTONS | TVS_LINESATROOT;
-		shareFolders = cur->addChild(seed);
-		shareFolders->addColumn(T_("Virtual folder"), 120);
-		shareFolders->addColumn(T_("Shared directories"), 240);
-		shareFolders->addColumn(T_("Hashed size"), 100, dwt::Column::RIGHT);
-
-		fillShareFolders();
-		defaultShare->onClicked([this] {
-			if(defaultShare->getChecked()) {
-				updatingShareFolders = true;
-				selectedShareDirectories.clear();
-				for(const auto& item: shareFolderPaths) {
-					shareFolders->setChecked(item.first, true);
-					selectedShareDirectories.insert(item.second.begin(), item.second.end());
-				}
-				updatingShareFolders = false;
-			}
-		});
-		shareFolders->onItemChanged([this](const NMTVITEMCHANGE& change) {
-			if((change.uChanged & TVIF_STATE) == 0 ||
-				((change.uStateOld ^ change.uStateNew) & TVIS_STATEIMAGEMASK) == 0) {
-				return;
-			}
-
-			if(updatingShareFolders) {
-				return;
-			}
-
-			const auto item = change.hItem;
-			auto paths = shareFolderPaths.find(item);
-			if(paths == shareFolderPaths.end()) {
-				return;
-			}
-
-			if(shareFolders->getChecked(item)) {
-				selectedShareDirectories.insert(paths->second.begin(), paths->second.end());
-			} else {
-				for(const auto& path: paths->second) {
-					selectedShareDirectories.erase(path);
-				}
-			}
-			defaultShare->setChecked(false);
-		});
-	}
+	shareProfile = std::make_unique<ShareProfileBox>(grid, 180);
+	grid->setWidget(shareProfile->getBox(), 4, 0, 1, 2);
+	shareProfile->getBox()->setHelpId(IDH_FAVORITE_HUB_SHARE);
 
 	DialogControls::addDlgButtons(grid,
 		[this] { handleOKClicked(); },
 		[this] { endDialog(IDCANCEL); });
 
 	fillGroups();
+	updateInheritedShare();
+	shareProfile->setProfile(entry->hasShareProfile() ?
+		std::optional<std::set<string>>(entry->getShareDirectories()) : std::nullopt);
+	groups->onSelectionChanged([this] { updateInheritedShare(); });
 
 	setText(T_("Favorite Hub Properties"));
 
@@ -302,8 +248,9 @@ bool FavHubProperties::handleInitDialog() {
 
 void FavHubProperties::handleOKClicked() {
 	const auto oldServer = entry->getServer();
-	const auto oldShareProfile = entry->hasShareProfile();
-	const auto oldShareDirectories = entry->getShareDirectories();
+	// The group can change the share as well as the hub's own profile.
+	std::set<string> oldShareDirectories;
+	const auto oldShareProfile = FavoriteManager::getInstance()->getEffectiveShareProfile(*entry, oldShareDirectories);
 
 	tstring addressText = address->getText();
 	if(addressText.empty()) {
@@ -313,7 +260,7 @@ void FavHubProperties::handleOKClicked() {
 	auto customTabText = Text::fromT(tabText->getText());
 	Util::trim(customTabText);
 	const auto iconSizeIndex = userIconSize->getSelected();
-	const auto useDefaultShare = defaultShare->getChecked();
+	const auto profile = shareProfile->getProfile();
 
 	// Apply everything in one step under the favorites lock: network threads read
 	// the address and share profile for every search and upload.
@@ -339,15 +286,17 @@ void FavHubProperties::handleOKClicked() {
 			HubSettings::userIconSizes[iconSizeIndex - 1] : HubSettings::getMinInt();
 		e.setGroup(Text::fromT(groups->getText()));
 
-		if(useDefaultShare) {
-			e.clearShareProfile();
+		if(profile) {
+			e.setShareDirectories(*profile);
 		} else {
-			e.setShareDirectories(selectedShareDirectories);
+			e.clearShareProfile();
 		}
 	});
 	HubFrame::refreshUserIconSizes();
 	HubFrame::refreshTabTexts();
-	if(oldShareProfile != entry->hasShareProfile() || oldShareDirectories != entry->getShareDirectories() ||
+	std::set<string> newShareDirectories;
+	const auto newShareProfile = FavoriteManager::getInstance()->getEffectiveShareProfile(*entry, newShareDirectories);
+	if(oldShareProfile != newShareProfile || oldShareDirectories != newShareDirectories ||
 		Util::stricmp(oldServer, entry->getServer()) != 0)
 	{
 		// Transfers that started under the previous profile stop; new requests use the new one.
@@ -358,70 +307,28 @@ void FavHubProperties::handleOKClicked() {
 	endDialog(IDOK);
 }
 
-void FavHubProperties::fillShareFolders() {
-	updatingShareFolders = true;
-	selectedShareDirectories.clear();
-
-	// Virtual names are case-insensitive: folders shared as "Movies" and "movies" are one folder.
-	std::map<string, std::set<string>, noCaseStringLess> grouped;
-	for(const auto& item: ShareManager::getInstance()->getDirectories()) {
-		grouped[item.first].insert(item.second);
-	}
-
-	for(const auto& group: grouped) {
-		tstring paths;
-		int64_t size = 0;
-		bool checked = !entry->hasShareProfile();
-		size_t included = 0;
-
-		if(entry->hasShareProfile()) {
-			for(const auto& path: group.second) {
-				auto found = find_if(entry->getShareDirectories().begin(), entry->getShareDirectories().end(), [&path](const string& allowed) {
-					return Util::stricmp(path, allowed) == 0;
-				});
-				if(found != entry->getShareDirectories().end()) {
-					++included;
-				}
-			}
-			checked = included == group.second.size();
-		}
-
-		for(const auto& path: group.second) {
-			if(!paths.empty()) {
-				paths += _T("; ");
-			}
-			paths += Text::toT(path);
-			auto pathSize = ShareManager::getInstance()->getShareSize(path);
-			if(pathSize > 0) {
-				size += pathSize;
-			}
-		}
-
-		// A virtual folder is shared on the hub only with all of its folders; say why one that has
-		// some of them in the profile isn't.
-		auto name = Text::toT(group.first);
-		if(!checked && included > 0) {
-			name += _T(" ") + str(TF_("(%1% of %2% folders)") % included % group.second.size());
-		}
-		auto item = shareFolders->insert(name, nullptr);
-		shareFolders->setText(item, 1, paths);
-		shareFolders->setText(item, 2, Text::toT(Util::formatBytes(size)));
-		shareFolderPaths.emplace(item, group.second);
-		shareFolders->setChecked(item, checked);
-		if(checked) {
-			selectedShareDirectories.insert(group.second.begin(), group.second.end());
-		}
-	}
-
-	updatingShareFolders = false;
-}
-
 void FavHubProperties::handleGroups() {
 	FavHubGroupsDlg(this, entry).run();
 
-	HoldRedraw hold { groups };
-	groups->clear();
-	fillGroups();
+	{
+		HoldRedraw hold { groups };
+		groups->clear();
+		fillGroups();
+	}
+	updateInheritedShare();
+}
+
+void FavHubProperties::updateInheritedShare() {
+	const auto group = Text::fromT(groups->getText());
+	const auto& favHubGroups = FavoriteManager::getInstance()->getFavHubGroups();
+	auto i = group.empty() ? favHubGroups.end() : favHubGroups.find(group);
+	if(i != favHubGroups.end() && i->second.hasShareProfile()) {
+		shareProfile->setInherited(str(TF_("Use the share profile of the group \"%1%\"") % Text::toT(group)),
+			i->second.getShareDirectories());
+	} else {
+		shareProfile->setInherited(T_("Use the default share on this hub"), std::nullopt);
+	}
+	layout();
 }
 
 void FavHubProperties::fillGroups() {

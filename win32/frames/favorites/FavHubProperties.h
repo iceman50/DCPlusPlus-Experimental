@@ -24,8 +24,9 @@
 
 #include <win32/dialog/GridDialog.h>
 
-#include <map>
-#include <set>
+#include <memory>
+
+class ShareProfileBox;
 
 class FavHubProperties : public GridDialog
 {
@@ -51,12 +52,7 @@ private:
 	ComboBoxPtr allowPrivatePeers;
 	ComboBoxPtr userIconSize;
 	ComboBoxPtr groups;
-	CheckBoxPtr defaultShare;
-	dwt::TreePtr shareFolders;
-
-	std::map<HTREEITEM, std::set<string>> shareFolderPaths;
-	std::set<string> selectedShareDirectories;
-	bool updatingShareFolders;
+	std::unique_ptr<ShareProfileBox> shareProfile;
 
 	FavoriteHubEntry *entry;
 
@@ -65,9 +61,8 @@ private:
 	void handleOKClicked();
 
 	void fillGroups();
-
-	void fillShareFolders();
-
+	/** Without a share profile of its own, the hub shares its group's, or the default share. */
+	void updateInheritedShare();
 };
 
 #endif // !defined(DCPLUSPLUS_WIN32_FAV_HUB_PROPERTIES_H)

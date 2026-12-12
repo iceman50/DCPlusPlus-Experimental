@@ -20,6 +20,7 @@
 #define DCPLUSPLUS_DCPP_CONNECTION_MANAGER_H
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -143,6 +144,8 @@ public:
 	void disconnect(const UserPtr& user); // disconnect all transfers for the user
 	void disconnect(const UserPtr& user, ConnectionType type);
 	void disconnectUploads(const string& hubUrl);
+	/** Close the uploads on the hubs the predicate picks; it is called without the lock held. */
+	void disconnectUploads(const std::function<bool (const string& hubUrl)>& matches);
 	void disconnectExtraMCNUpload(const UserPtr& user, const UserConnection* except = nullptr);
 	void disconnectAll(); // disconnect all transfers for all users
 

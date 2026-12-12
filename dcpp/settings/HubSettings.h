@@ -20,6 +20,7 @@
 #define DCPLUSPLUS_DCPP_HUBSETTINGS_H
 
 #include <limits>
+#include <set>
 #include <string>
 
 #include <dcpp/core/io/xml/SimpleXML.h>
@@ -105,6 +106,32 @@ private:
 	string strings[StringCount];
 	tribool bools[BoolCount];
 	int ints[IntCount];
+};
+
+/** The shared folders a favorite hub or a favorite hub group limits sharing to: a share profile.
+A hub without one shares its group's, and without that the default share. An empty profile is
+meaningful: an empty file list. */
+class ShareProfileSettings
+{
+public:
+	bool hasShareProfile() const { return shareProfileSet; }
+	const std::set<string>& getShareDirectories() const { return shareDirectories; }
+	void setShareDirectories(const std::set<string>& directories) {
+		shareDirectories = directories;
+		shareProfileSet = true;
+	}
+	void clearShareProfile() {
+		shareDirectories.clear();
+		shareProfileSet = false;
+	}
+
+	/** Read and write the profile of the current child tag. */
+	void loadShareProfile(SimpleXML& xml);
+	void saveShareProfile(SimpleXML& xml) const;
+
+private:
+	std::set<string> shareDirectories;
+	bool shareProfileSet = false;
 };
 
 } // namespace dcpp

@@ -31,6 +31,7 @@
 #include <dwt/widgets/MessageBox.h>
 #include <dwt/widgets/Spinner.h>
 
+#include <dcpp/connection/ConnectionManager.h>
 #include <dcpp/core/header/format.h>
 #include <dcpp/core/io/File.h>
 #include <dcpp/favorites/FavoriteManager.h>
@@ -58,7 +59,8 @@ PropPage(parent, 2, 1),
 directories(0),
 total(0),
 rename(0),
-remove(0)
+remove(0),
+updatingChecks(false)
 {
 	setHelpId(IDH_UPLOADPAGE);
 
@@ -78,6 +80,8 @@ remove(0)
 
 		Table::Seed seed = ControlSeeds::Dialog::table;
 		seed.exStyle |= WS_EX_ACCEPTFILES;
+		// Checked folders make the default share.
+		seed.lvStyle |= LVS_EX_CHECKBOXES;
 		directories = cur->addChild(seed);
 
 		{
@@ -96,6 +100,7 @@ remove(0)
 			remove->onClicked([this] { handleRemoveClicked(); });
 		}
 
+		cur->addChild(Label::Seed(T_("Checked folders are shared on hubs that have no share profile")))->setHelpId(IDH_SETTINGS_UPLOAD_DEFAULT_SHARE);
 		cur->addChild(Label::Seed(T_("Note; Files appear in the share only after they've been hashed!")));
 
 	}
@@ -156,6 +161,7 @@ remove(0)
 	directories->onDblClicked([this] { handleDoubleClick(); });
 	directories->onKeyDown([this](int c) { return handleKeyDown(c); });
 	directories->onSelectionChanged([this] { handleSelectionChanged(); });
+	directories->onItemChanged([this](const NMLISTVIEW& item) { handleItemChanged(item); });
 	directories->onDragDrop([this] (const TStringList &files, dwt::Point) { handleDragDrop(files); });
 }
 
@@ -203,6 +209,37 @@ void UploadPage::handleSelectionChanged() {
 	remove->setEnabled(enable);
 }
 
+void UploadPage::handleItemChanged(const NMLISTVIEW& item) {
+	// Only a check box the user clicked: its state image changes from one check state to the other.
+	if(updatingChecks || item.iItem < 0 || (item.uChanged & LVIF_STATE) == 0 ||
+		((item.uOldState ^ item.uNewState) & LVIS_STATEIMAGEMASK) == 0 ||
+		(item.uOldState & LVIS_STATEIMAGEMASK) == 0 || (item.uNewState & LVIS_STATEIMAGEMASK) == 0)
+	{
+		return;
+	}
+
+	auto row = getDirectoryRow(item.iItem);
+	if(!row) {
+		return;
+	}
+
+	const bool share = directories->isChecked(item.iItem);
+	const auto changed = ShareManager::getInstance()->setDefaultShare(row->virtualPath, share);
+	// The folders of the virtual name change together.
+	refreshDefaultShare();
+	if(changed.empty()) {
+		return;
+	}
+
+	if(!share) {
+		// Uploads that started from the folders stop on the hubs that no longer share them.
+		ConnectionManager::getInstance()->disconnectUploads([](const string& hubUrl) {
+			return !ShareManager::getInstance()->hasCustomShare(hubUrl);
+		});
+	}
+	ClientManager::getInstance()->infoUpdated();
+}
+
 void UploadPage::handleDragDrop(const TStringList& files) {
 	for(auto& i: files)
 		if(File::isDirectory(Text::fromT(i)))
@@ -233,13 +270,16 @@ void UploadPage::handleRenameClicked() {
 				tstring line = dlg.getValue();
 				if (Util::stricmp(vName, line) != 0) {
 					auto sm = ShareManager::getInstance();
-					const auto hubs = FavoriteManager::getInstance()->getShareProfilesWith(
-						getVirtualFolders(sm->validateVirtual(Text::fromT(line)), row->realPath));
+					const auto folders = getVirtualFolders(sm->validateVirtual(Text::fromT(line)), row->realPath);
+					const auto hubs = FavoriteManager::getInstance()->getShareProfilesWith(folders);
+					const auto groups = FavoriteManager::getInstance()->getGroupShareProfilesWith(folders);
 					sm->renameDirectory(row->realPath, Text::fromT(line));
-					offerProfileShare(Text::fromT(line), row->realPath, hubs);
+					offerProfileShare(Text::fromT(line), row->realPath, hubs, groups);
 					directories->setText(i, 0, line);
 					row->virtualPath = Text::fromT(line);
 					directories->setText(i, 2, sizeText(row->realPath));
+					// Joining a virtual name can take it, or the folder, out of the default share.
+					refreshDefaultShare();
 					watchScans();
 
 					setDirty = true;
@@ -279,7 +319,12 @@ void UploadPage::addRow(const string& virtualPath, const string& realPath) {
 	row.push_back(Text::toT(realPath));
 	row.push_back(sizeText(realPath));
 	auto data = std::make_unique<DirectoryRow>(DirectoryRow { virtualPath, realPath });
-	directories->insert(row, reinterpret_cast<LPARAM>(data.get()));
+	updatingChecks = true;
+	const auto index = directories->insert(row, reinterpret_cast<LPARAM>(data.get()));
+	if(index >= 0) {
+		directories->setChecked(index, ShareManager::getInstance()->isDefaultShare(realPath));
+	}
+	updatingChecks = false;
 	directoryRows.push_back(std::move(data));
 }
 
@@ -294,6 +339,19 @@ void UploadPage::fillList() {
 
 void UploadPage::refreshTotalSize() {
 	total->setText(Text::toT(Util::formatBytes(ShareManager::getInstance()->getShareSize())));
+}
+
+void UploadPage::refreshDefaultShare() {
+	updatingChecks = true;
+	for(int i = 0, n = static_cast<int>(directories->size()); i < n; ++i) {
+		if(auto row = getDirectoryRow(i)) {
+			const bool share = ShareManager::getInstance()->isDefaultShare(row->realPath);
+			if(directories->isChecked(i) != share) {
+				directories->setChecked(i, share);
+			}
+		}
+	}
+	updatingChecks = false;
 }
 
 tstring UploadPage::sizeText(const string& realPath) const {
@@ -331,8 +389,10 @@ StringList UploadPage::getVirtualFolders(const string& virtualName, const string
 	return folders;
 }
 
-void UploadPage::offerProfileShare(const string& virtualName, const string& realPath, const FavoriteHubEntryList& hubs) {
-	if(hubs.empty()) {
+void UploadPage::offerProfileShare(const string& virtualName, const string& realPath, const FavoriteHubEntryList& hubs,
+	const StringList& groups)
+{
+	if(hubs.empty() && groups.empty()) {
 		return;
 	}
 	tstring names;
@@ -342,16 +402,25 @@ void UploadPage::offerProfileShare(const string& virtualName, const string& real
 		}
 		names += Text::toT(hub->getName().empty() ? hub->getServer() : hub->getName());
 	}
+	for(const auto& group: groups) {
+		if(!names.empty()) {
+			names += _T("\r\n");
+		}
+		names += str(TF_("Favorite hub group: %1%") % Text::toT(group));
+	}
 	const auto name = Text::toT(virtualName);
-	if(dwt::MessageBox(this).show(str(TF_("These favorite hubs share \"%1%\" with their own share profile:\r\n\r\n%2%\r\n\r\n"
+	if(dwt::MessageBox(this).show(str(TF_("These favorite hubs and groups share \"%1%\" with their own share profile:\r\n\r\n%2%\r\n\r\n"
 		"Share the folder you added to \"%1%\" on them as well? If not, they no longer see \"%1%\" until the "
-		"folder is added to their share profile (Favorite hubs > Properties).") % name % names),
+		"folder is added to their share profile (Favorite hubs > Properties, or Manage groups).") % name % names),
 		_T(APPNAME) _T(" ") _T(VERSIONSTRING), dwt::MessageBox::BOX_YESNO, dwt::MessageBox::BOX_ICONQUESTION) != IDYES)
 	{
 		return;
 	}
 	for(const auto hub: hubs) {
 		FavoriteManager::getInstance()->addShareDirectory(hub, realPath);
+	}
+	for(const auto& group: groups) {
+		FavoriteManager::getInstance()->addGroupShareDirectory(group, realPath);
 	}
 	ClientManager::getInstance()->infoUpdated();
 }
@@ -375,13 +444,14 @@ void UploadPage::addDirectory(const tstring& aPath) {
 					}
 				}
 				const string aPath = Text::fromT(path);
-				const auto hubs = FavoriteManager::getInstance()->getShareProfilesWith(
-					getVirtualFolders(sm->validateVirtual(aLine), aPath));
+				const auto folders = getVirtualFolders(sm->validateVirtual(aLine), aPath);
+				const auto hubs = FavoriteManager::getInstance()->getShareProfilesWith(folders);
+				const auto groups = FavoriteManager::getInstance()->getGroupShareProfilesWith(folders);
 				ShareManager::getInstance()->addDirectory(aPath, aLine);
 				addRow(aLine, aPath);
 				refreshTotalSize();
 				watchScans();
-				offerProfileShare(aLine, aPath, hubs);
+				offerProfileShare(aLine, aPath, hubs, groups);
 			}
 			break;
 		}

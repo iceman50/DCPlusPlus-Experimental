@@ -25,9 +25,16 @@
 #include <dcpp/favorites/HubEntry.h>
 #include <dcpp/settings/HubSettings.h>
 
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+
 #include <dwt/widgets/ModalDialog.h>
 
 #include <win32/forward.h>
+
+class ShareProfileBox;
 
 class FavHubGroupsDlg : public dwt::ModalDialog
 {
@@ -83,8 +90,12 @@ private:
 	ComboBoxPtr favShowJoins;
 	ComboBoxPtr logMainChat;
 	ComboBoxPtr allowPrivatePeers;
+	std::unique_ptr<ShareProfileBox> shareProfile;
 
 	FavoriteHubEntry* parentEntry;
+	/** The share profile each favorite hub had when the dialog opened (nullopt: the default share),
+	 * to stop the uploads of the hubs whose share the dialog changes. */
+	std::map<const FavoriteHubEntry*, std::optional<std::set<string>>> initialProfiles;
 
 	bool handleInitDialog();
 	bool handleKeyDown(int c);
@@ -95,8 +106,9 @@ private:
 	void handleClose();
 
 	void add(const FavHubGroup& group, bool ensureVisible = true);
-	void add(const tstring& name, HubSettings&& settings);
-	HubSettings getSettings() const;
+	void add(const tstring& name, FavHubGroupSettings&& settings);
+	FavHubGroupSettings getSettings() const;
+	static std::optional<std::set<string>> getShareProfile(const FavoriteHubEntry& entry);
 	bool addable(const tstring& name, int ignore = -1);
 	void removeGroup(const GroupInfo* group);
 

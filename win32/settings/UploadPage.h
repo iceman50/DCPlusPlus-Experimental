@@ -49,11 +49,14 @@ private:
 
 	ButtonPtr rename;
 	ButtonPtr remove;
+	/** Set while the page checks rows itself, so that only the user's clicks change the default share. */
+	bool updatingChecks;
 
 	void handleDoubleClick();
 	bool handleKeyDown(int c);
 	void handleSelectionChanged();
 	void handleDragDrop(const TStringList& files);
+	void handleItemChanged(const NMLISTVIEW& item);
 	void handleAddClicked();
 	void handleRenameClicked();
 	void handleRemoveClicked();
@@ -61,15 +64,18 @@ private:
 	DirectoryRow* getDirectoryRow(int row);
 	void fillList();
 	void refreshTotalSize();
+	/** Check the rows of the folders in the default share. */
+	void refreshDefaultShare();
 	tstring sizeText(const string& realPath) const;
 	void refreshSizes();
 	void watchScans();
 	void addDirectory(const tstring& aPath);
 	/** The folders already shared under a virtual name, other than `except`. */
 	StringList getVirtualFolders(const string& virtualName, const string& except = Util::emptyString) const;
-	/** A folder joined a virtual name: offer to add it to the share profiles of the hubs that
-	 * shared that name, which otherwise stop seeing the name. */
-	void offerProfileShare(const string& virtualName, const string& realPath, const FavoriteHubEntryList& hubs);
+	/** A folder joined a virtual name: offer to add it to the share profiles of the hubs and the
+	 * favorite hub groups that shared that name, which otherwise stop seeing the name. */
+	void offerProfileShare(const string& virtualName, const string& realPath, const FavoriteHubEntryList& hubs,
+		const StringList& groups);
 };
 
 #endif // !defined(DCPLUSPLUS_WIN32_UPLOAD_PAGE_H)

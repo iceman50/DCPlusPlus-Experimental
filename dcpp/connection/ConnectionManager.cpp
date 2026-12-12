@@ -1648,6 +1648,26 @@ void ConnectionManager::disconnectUploads(const string& hubUrl) {
 	}
 }
 
+void ConnectionManager::disconnectUploads(const std::function<bool (const string& hubUrl)>& matches) {
+	StringList hubs;
+	{
+		Lock l(cs);
+		for(auto connection: userConnections) {
+			if(connection->isSet(UserConnection::FLAG_UPLOAD) &&
+				std::find(hubs.begin(), hubs.end(), connection->getHubUrl()) == hubs.end())
+			{
+				hubs.push_back(connection->getHubUrl());
+			}
+		}
+	}
+
+	for(const auto& hub: hubs) {
+		if(matches(hub)) {
+			disconnectUploads(hub);
+		}
+	}
+}
+
 void ConnectionManager::disconnectExtraMCNUpload(const UserPtr& user, const UserConnection* except) {
 	Lock l(cs);
 	UserConnection* candidate = nullptr;

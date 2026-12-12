@@ -60,12 +60,12 @@ public:
 	GETSET(int, maxUsers, MaxUsers);
 };
 
-class FavoriteHubEntry : public HubSettings {
+class FavoriteHubEntry : public HubSettings, public ShareProfileSettings {
 public:
 	// An empty encoding follows the default NMDC encoding setting.
-	FavoriteHubEntry() : shareProfileSet(false) { }
+	FavoriteHubEntry() { }
 	FavoriteHubEntry(const HubEntry& rhs) : name(rhs.getName()), server(rhs.getServer()),
-		hubDescription(rhs.getDescription()), shareProfileSet(false) { }
+		hubDescription(rhs.getDescription()) { }
 
 	GETSET(string, name, Name);
 	GETSET(string, tabText, TabText);
@@ -86,21 +86,6 @@ public:
 		}
 		return false;
 	}
-
-	bool hasShareProfile() const { return shareProfileSet; }
-	const std::set<string>& getShareDirectories() const { return shareDirectories; }
-	void setShareDirectories(const std::set<string>& directories) {
-		shareDirectories = directories;
-		shareProfileSet = true;
-	}
-	void clearShareProfile() {
-		shareDirectories.clear();
-		shareProfileSet = false;
-	}
-
-private:
-	std::set<string> shareDirectories;
-	bool shareProfileSet;
 };
 
 }
