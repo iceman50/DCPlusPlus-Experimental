@@ -13,6 +13,7 @@
 #include <dcpp/protocol/AdcCommand.h>
 #include <dcpp/core/crypto/CryptoManager.h>
 #include <dcpp/core/header/format.h>
+#include <dcpp/core/thread/Thread.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/connection/socket/Socket.h>
 #include <dcpp/connection/socket/SSLSocket.h>
@@ -318,6 +319,9 @@ void HBRIValidator::run(const ConnectInfo& connectInfo, const string& request,
 	const std::shared_ptr<std::atomic_bool>& stopping, const MessageCallback& callback,
 	const RejectedCallback& onRejected) noexcept
 {
+	// This is the thread's function: a TLS check leaves OpenSSL state on the thread.
+	Thread::ThreadStateRelease release;
+
 	dcdebug("HBRI: validating %s endpoint %s:%s (secure: %s)\n",
 		connectInfo.v6 ? "IPv6" : "IPv4", connectInfo.ip.c_str(), connectInfo.port.c_str(),
 		connectInfo.secure ? "true" : "false");

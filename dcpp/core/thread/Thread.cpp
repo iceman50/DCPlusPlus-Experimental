@@ -21,9 +21,23 @@
 
 #include <dcpp/core/header/format.h>
 
+#include <openssl/crypto.h>
+
 namespace dcpp {
 
+void Thread::releaseThreadState() noexcept {
+	// Safe on a thread that never used OpenSSL, and before OpenSSL is set up or after it is cleaned up.
+	OPENSSL_thread_stop();
+}
+
 #ifdef _WIN32
+DWORD WINAPI Thread::starter(void* p) {
+	static_cast<Thread*>(p)->run();
+	// The object may be gone now: a thread can end by deleting itself.
+	releaseThreadState();
+	return 0;
+}
+
 void Thread::start() {
 	join();
 	if( (threadHandle = CreateThread(NULL, 0, &starter, this, 0, &threadId)) == NULL) {
@@ -32,6 +46,12 @@ void Thread::start() {
 }
 
 #else
+void* Thread::starter(void* p) {
+	static_cast<Thread*>(p)->run();
+	releaseThreadState();
+	return NULL;
+}
+
 void Thread::start() {
 	join();
 	if(pthread_create(&threadHandle, NULL, &starter, this) != 0) {

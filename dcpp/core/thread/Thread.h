@@ -98,24 +98,31 @@ public:
 	static void yield() { ::sched_yield(); }
 #endif
 
+	/**
+	 * Free what libraries keep for the calling thread: OpenSSL's per-thread state (error queue, random
+	 * generators), which a static build on Windows never frees by itself. Runs when a Thread's run() returns;
+	 * a thread started some other way that may use TLS calls it as its last step.
+	 */
+	static void releaseThreadState() noexcept;
+
+	/** Calls releaseThreadState() when it goes out of scope: the first local of a thread function, so it goes last. */
+	struct ThreadStateRelease {
+		ThreadStateRelease() = default;
+		ThreadStateRelease(const ThreadStateRelease&) = delete;
+		ThreadStateRelease& operator=(const ThreadStateRelease&) = delete;
+		~ThreadStateRelease() { releaseThreadState(); }
+	};
+
 protected:
 	virtual int run() = 0;
 
 #ifdef _WIN32
 	HANDLE threadHandle;
 	DWORD threadId;
-	static DWORD WINAPI starter(void* p) {
-		Thread* t = (Thread*)p;
-		t->run();
-		return 0;
-	}
+	static DWORD WINAPI starter(void* p);
 #else
 	pthread_t threadHandle;
-	static void* starter(void* p) {
-		Thread* t = (Thread*)p;
-		t->run();
-		return NULL;
-	}
+	static void* starter(void* p);
 #endif
 };
 

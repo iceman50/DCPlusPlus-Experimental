@@ -22,6 +22,7 @@
 #include <dcpp/connectivity/ConnectivityManager.h>
 #include <dcpp/settings/SettingsManager.h>
 #include <dcpp/core/version.h>
+#include <dcpp/core/thread/Thread.h>
 #include <array>
 #include <chrono>
 #include <limits>
@@ -272,6 +273,8 @@ void HttpConnection::start(string body, bool post) {
 	const auto source = url;
 	try {
 		worker = std::thread([this, source, options, body, post] {
+			// An HTTPS request leaves OpenSSL state on the thread.
+			Thread::ThreadStateRelease release;
 			try {
 				perform(source, options, [this](const HttpConnection&, const uint8_t* data, size_t len) {
 					fire(HttpConnectionListener::Data(), this, data, len);

@@ -5,6 +5,7 @@
 #include <dcpp/core/io/File.h>
 #include <dcpp/connection/http/HttpConnection.h>
 #include <dcpp/settings/SettingsManager.h>
+#include <dcpp/core/thread/Thread.h>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -94,6 +95,8 @@ void receive(const Job& job) {
 }
 
 void work() {
+	// The downloads are HTTPS: OpenSSL keeps state on this thread.
+	Thread::ThreadStateRelease release;
 	auto& state = service();
 	for(;;) {
 		std::shared_ptr<Job> job;

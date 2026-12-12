@@ -54,10 +54,11 @@ public:
 	T* operator->() { return t; }
 	const T* operator->() const { return t; }
 
-	void reset(T* t_ = nullptr) { Release(t); t = t_; }
+	void reset(T* t_ = nullptr) { T* old = t; t = t_; if(old && old != t_) { Release(old); } }
 
 	scoped_handle(scoped_handle&& rhs) : t(rhs.t) { rhs.t = nullptr; }
-	scoped_handle& operator=(scoped_handle&& rhs) { if(&rhs != this) { t = rhs.t; rhs.t = nullptr; } return *this; }
+	// Moving a handle in releases the one held before, rather than leaking it.
+	scoped_handle& operator=(scoped_handle&& rhs) { if(&rhs != this) { T* moved = rhs.t; rhs.t = nullptr; reset(moved); } return *this; }
 
 private:
 	scoped_handle(const scoped_handle<T, Release>&);

@@ -315,11 +315,13 @@ int SSLSocket::checkSSL(int ret) {
 				auto sys_err = ERR_get_error();
 				if(sys_err == 0) {
 					if(ret == 0) {
-						dcdebug("TLS error: call ret = %d, SSL_get_error = %d, ERR_get_error = %d\n", ret, err, sys_err);
+						dcdebug("TLS error: call ret = %d, SSL_get_error = %d, ERR_get_error = %lu\n", ret, err, sys_err);
 						throw SSLSocketException(_("Connection closed"));
 					}
 					sys_err = getLastError();
 				}
+				// Leave nothing behind for the next TLS call on this thread to misread.
+				ERR_clear_error();
 
 				if (sys_err != 0) {
 					throw SSLSocketException(sys_err);
@@ -348,12 +350,17 @@ int SSLSocket::checkSSL(int ret) {
 				} else if (v_err != X509_V_OK) {
 					errorMsg = X509_verify_cert_error_string(v_err);
 				} else {
-					errorMsg = ERR_error_string(sys_err, NULL);
+					// ERR_error_string with no buffer writes to a static one shared by every thread.
+					char buf[256];
+					ERR_error_string_n(sys_err, buf, sizeof(buf));
+					errorMsg = buf;
 				}
 			}
 
 			dcdebug("TLS error: call ret = %d, SSL_get_error = %d, ERR_get_error = %lu, error string: %s\n", ret, err, sys_err,
 				errorMsg.c_str());
+			// Leave nothing behind for the next TLS call on this thread to misread.
+			ERR_clear_error();
 			throw SSLSocketException(str(F_("TLS error : %1%") % errorMsg));
 		}
 	}
