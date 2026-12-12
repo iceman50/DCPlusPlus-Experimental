@@ -5,6 +5,7 @@
 	<BACKUP_QUESTION>A previous installation of DC++ has been found; backup settings and queue to '$R0'?</BACKUP_QUESTION>
 	<SECTION_START_MENU>Start menu shortcuts</SECTION_START_MENU>
 	<SECTION_LOCAL>Store settings in the user profile directory</SECTION_LOCAL>
+	<SECTION_FIREWALL>Allow DC++ through Windows Firewall (private and domain networks)</SECTION_FIREWALL>
 	<SECTION_ARCH>Install the 32-bit version</SECTION_ARCH>
 	<LOCAL_WARNING>Unchecking this box will make DC++ store its settings in the program directory. This is strongly discouraged on Windows Vista and later; settings or downloads might get lost.</LOCAL_WARNING>
 	<WARNING_LOCALE_ERASED>Warning: the 'locale' directory ($INSTDIR\locale) will be completely erased!</WARNING_LOCALE_ERASED>

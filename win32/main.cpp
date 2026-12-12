@@ -35,6 +35,7 @@
 #include <dcpp/util/text/Text.h>
 #include <dcpp/core/thread/Thread.h>
 #include <dcpp/connectivity/MappingManager.h>
+#include <dcpp/connectivity/WindowsFirewall.h>
 #include <dcpp/core/localization/ResourceManager.h>
 #include <dcpp/core/version.h>
 
@@ -86,6 +87,17 @@ int dwtMain(dwt::Application& app) {
 
 	// https://www.kb.cert.org/vuls/id/707943 part III, "For Developers".
 	::SetDllDirectory(_T(""));
+
+	// Started elevated by the Connectivity settings page, the installer or the uninstaller to
+	// change Windows Firewall for this program; DC++ itself doesn't start.
+	for(const auto& param: app.getCommandLine().getParams()) {
+		if(param == _T("/firewall-allow") || param == _T("/firewall-remove")) {
+			WindowsFirewall::ComScope com;
+			const auto program = WindowsFirewall::currentProgram();
+			return WindowsFirewall::helperResult(param == _T("/firewall-allow") ?
+				WindowsFirewall::allowProgram(program) : WindowsFirewall::removeProgram(program));
+		}
+	}
 
 	Util::initialize();
 

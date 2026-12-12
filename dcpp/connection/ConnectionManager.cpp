@@ -126,7 +126,58 @@ bool matchesConnectionHub(const HintedUser& queuedUser, const CID& cid, const st
 		hubHintMatches(queuedUser.hint, hubUrl);
 }
 
+/** A hub address without its protocol and trailing slashes, in lower case and with NMDC's default port. */
+string nmdcHubAddress(const string& address) {
+	string ret;
+	for(auto c: address) {
+		if(c != ' ' && c != '\t') {
+			ret += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+		}
+	}
+	const auto scheme = ret.find("://");
+	if(scheme != string::npos) {
+		ret.erase(0, scheme + 3);
+	}
+	while(!ret.empty() && ret.back() == '/') {
+		ret.pop_back();
+	}
+	const auto colon = ret.rfind(':');
+	const auto bracket = ret.rfind(']');
+	if(!ret.empty() && (colon == string::npos || (bracket != string::npos && colon < bracket) ||
+		(bracket == string::npos && ret.find(':') != colon)))
+	{
+		// No port: an IPv6 address in brackets ends with ']', one without brackets has several colons.
+		ret += ":411";
+	}
+	return ret;
+}
+
+/** Text from a peer, for the log: control characters replaced, and cut after maxLength bytes. */
+string printable(const string& text, size_t maxLength) {
+	string ret;
+	for(auto c: text) {
+		ret += static_cast<unsigned char>(c) < 0x20 || c == 0x7f ? '?' : c;
+	}
+	if(ret.size() > maxLength) {
+		// cut before a whole UTF-8 sequence.
+		auto cut = maxLength;
+		while(cut > 0 && (static_cast<unsigned char>(ret[cut]) & 0xc0) == 0x80) {
+			--cut;
+		}
+		ret.resize(cut);
+		ret += "...";
+	}
+	return ret;
+}
+
 } // namespace
+
+const string RefusedConnections::OTHER_HUBS = "*";
+
+bool ExpectedMap::isSameHub(const string& hubUrl, const string& referrer) {
+	const auto hub = nmdcHubAddress(hubUrl);
+	return !hub.empty() && hub == nmdcHubAddress(referrer);
+}
 
 ConnectionManager::ConnectionManager() :
 	downloads(cqis[CONNECTION_TYPE_DOWNLOAD]),
@@ -674,6 +725,9 @@ void ConnectionManager::on(TimerManagerListener::Second, uint64_t aTick) noexcep
 }
 
 void ConnectionManager::on(TimerManagerListener::Minute, uint64_t aTick) noexcept {
+	expectedConnections.expire(aTick);
+	logRefusedCounts(aTick);
+
 	vector<pair<string, CID>> tokenSnapshot;
 	{
 		Lock l(cs);
@@ -1002,6 +1056,7 @@ void ConnectionManager::on(UserConnectionListener::Connected, UserConnection* aS
 	dcassert(aSource->getState() == UserConnection::STATE_CONNECT);
 	if(aSource->isSet(UserConnection::FLAG_NMDC)) {
 		aSource->myNick(aSource->getToken());
+		// Ref= tells the user which hub sent us, so that one flooded with connections can find the hub.
 		aSource->lock(CryptoManager::getInstance()->getLock(), CryptoManager::getInstance()->getPk() + "Ref=" + aSource->getHubUrl());
 	} else {
 		StringList defFeatures = adcFeatures;
@@ -1021,7 +1076,7 @@ void ConnectionManager::on(UserConnectionListener::Connected, UserConnection* aS
 }
 
 void ConnectionManager::on(UserConnectionListener::MyNick, UserConnection* aSource, const string& aNick) noexcept {
-	if(aSource->getState() != UserConnection::STATE_SUPNICK) {
+	if(aSource->getState() != UserConnection::STATE_SUPNICK || !aSource->getPendingNick().empty()) {
 		// Already got this once, ignore...
 		dcdebug("CM::onMyNick %p sent nick twice\n", (void*)aSource);
 		return;
@@ -1031,12 +1086,24 @@ void ConnectionManager::on(UserConnectionListener::MyNick, UserConnection* aSour
 	dcdebug("ConnectionManager::onMyNick %p, %s\n", (void*)aSource, aNick.c_str());
 	dcassert(!aSource->getUser());
 
+	if(aSource->isSet(UserConnection::FLAG_INCOMING) && expectedConnections.count(aNick) != 1) {
+		// The $Lock that follows names the hub that sent the peer: with the same nick on several hubs,
+		// each asked to connect, the one that the connection answers; with none, the one to log.
+		aSource->setPendingNick(aNick);
+		return;
+	}
+
+	identifyNmdc(aSource, aNick, Util::emptyString);
+}
+
+void ConnectionManager::identifyNmdc(UserConnection* aSource, const string& aNick, const string& aReferrer) {
 	if(aSource->isSet(UserConnection::FLAG_INCOMING)) {
 		// Try to guess where this came from...
-		pair<string, string> i = expectedConnections.remove(aNick);
+		pair<string, string> i = expectedConnections.remove(aNick, aReferrer);
 		if(i.second.empty()) {
 			dcassert(i.first.empty());
 			dcdebug("Unknown incoming connection from %s\n", aNick.c_str());
+			logRefused(aSource, aNick, aReferrer);
 			putConnection(aSource);
 			return;
 		}
@@ -1088,7 +1155,64 @@ void ConnectionManager::on(UserConnectionListener::MyNick, UserConnection* aSour
 	aSource->setState(UserConnection::STATE_LOCK);
 }
 
+void ConnectionManager::logRefused(UserConnection* aSource, const string& aNick, const string& aReferrer) {
+	const auto hub = nmdcHubAddress(printable(Text::nmdcToUtf8(aReferrer, aSource->getEncoding()), 128));
+	if(!refusedConnections.add(hub, GET_TICK())) {
+		return;
+	}
+
+	auto peer = printable(Text::nmdcToUtf8(aNick, aSource->getEncoding()), 64);
+	const auto ip = aSource->getRemoteIp();
+	if(!ip.empty()) {
+		peer += " (" + ip + ")";
+	}
+
+	LogManager::getInstance()->message(hub.empty() ?
+		str(F_("Refused an incoming connection from %1% that no hub asked for; it doesn't name the hub that sent it") % peer) :
+		str(F_("Refused an incoming connection from %1% that no hub asked for; it names %2% as the hub that sent it") % peer % hub),
+		LogMessage::SEV_INFO, _("Security"));
+}
+
+void ConnectionManager::logRefusedCounts(uint64_t aTick) {
+	for(const auto& count: refusedConnections.flush(aTick)) {
+		const auto& hub = count.first;
+		const auto n = count.second;
+		string text;
+		if(hub.empty()) {
+			text = str(FN_("Refused %1% more incoming connection that no hub asked for and that doesn't name the hub that sent it",
+				"Refused %1% more incoming connections that no hub asked for and that don't name the hub that sent them", n) % n);
+		} else if(hub == RefusedConnections::OTHER_HUBS) {
+			text = str(FN_("Refused %1% more incoming connection that no hub asked for, which names yet another hub",
+				"Refused %1% more incoming connections that no hub asked for, which name yet other hubs", n) % n);
+		} else {
+			text = str(FN_("Refused %1% more incoming connection that no hub asked for, which names %2% as the hub that sent it",
+				"Refused %1% more incoming connections that no hub asked for, which name %2% as the hub that sent them", n) % n % hub);
+		}
+
+		const auto flood = n >= RefusedConnections::FLOOD;
+		if(flood) {
+			text += hub.empty() || hub == RefusedConnections::OTHER_HUBS ?
+				string(_("; this many in a minute suggests a flood of connections")) :
+				str(F_("; this many in a minute suggests that %1% is sending its users to flood you with connections") % hub);
+		}
+
+		LogManager::getInstance()->message(text, flood ? LogMessage::SEV_WARNING : LogMessage::SEV_INFO, _("Security"));
+	}
+}
+
 void ConnectionManager::on(UserConnectionListener::CLock, UserConnection* aSource, const string& aLock, const string& aPk) noexcept {
+	if(!aSource->getPendingNick().empty() && aSource->getState() == UserConnection::STATE_SUPNICK) {
+		// Ref= names the hub that sent the peer (DC++, AirDC++ and most other clients add it), so that a user
+		// whom a hub sends a flood of connections can find that hub; a connection that no hub asked for is
+		// logged with it. Here it also tells which of the hubs that expect this nick the connection answers.
+		// It is the peer's word: a wrong one only picks another of those hubs, as the order of the requests would.
+		const auto nick = aSource->getPendingNick();
+		aSource->setPendingNick(Util::emptyString);
+		const auto ref = aPk.find("Ref=");
+		identifyNmdc(aSource, nick, ref == string::npos ? Util::emptyString : aPk.substr(ref + 4));
+		// A connection that wasn't expected after all has been closed, and stays in STATE_SUPNICK.
+	}
+
 	if(aSource->getState() != UserConnection::STATE_LOCK) {
 		dcdebug("CM::onLock %p received lock twice, ignoring\n", (void*)aSource);
 		return;

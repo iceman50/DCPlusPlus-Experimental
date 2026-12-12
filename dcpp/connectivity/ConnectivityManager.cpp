@@ -37,6 +37,12 @@ running(false)
 {
 }
 
+ConnectivityManager::~ConnectivityManager() {
+	if(firewallWorker.joinable()) {
+		firewallWorker.join();
+	}
+}
+
 bool ConnectivityManager::get(SettingsManager::BoolSetting setting) const {
 	if(SETTING(AUTO_DETECT_CONNECTION)) {
 		Lock l(cs);
@@ -138,6 +144,7 @@ void ConnectivityManager::detectConnection() {
 		startMapping(needsPortMapping4, needsPortMapping6);
 	} else {
 		fire(ConnectivityManagerListener::Finished());
+		checkFirewall();
 	}
 }
 
@@ -302,6 +309,7 @@ void ConnectivityManager::mappingFinished() {
 	if(SETTING(AUTO_DETECT_CONNECTION))
 		fire(ConnectivityManagerListener::Finished());
 	running = false;
+	checkFirewall();
 }
 
 // called once per IP version.
@@ -351,6 +359,11 @@ void ConnectivityManager::startSocket() {
 				SETTING(INCOMING_CONNECTIONS6) == SettingsManager::INCOMING_ACTIVE_UPNP);
 		}
 	}
+
+	// with port mapping, mappingFinished checks once the ports are mapped.
+	if(!running) {
+		checkFirewall();
+	}
 }
 
 void ConnectivityManager::listen() {
@@ -370,6 +383,184 @@ void ConnectivityManager::listen() {
 void ConnectivityManager::disconnect() {
 	SearchManager::getInstance()->disconnect();
 	ConnectionManager::getInstance()->disconnect();
+}
+
+ConnectivityManager::FirewallState ConnectivityManager::getFirewall() const {
+	Lock l(firewallCs);
+	auto ret = firewall;
+	ret.fixing = firewallFixRunning || (firewallPending && firewallJob.fix);
+	return ret;
+}
+
+ConnectivityManager::FirewallJob ConnectivityManager::firewallSettings() const {
+	FirewallJob job;
+
+	auto active = [](int mode) {
+		return mode == SettingsManager::INCOMING_ACTIVE || mode == SettingsManager::INCOMING_ACTIVE_UPNP;
+	};
+	const auto v4 = active(CONNSETTING(INCOMING_CONNECTIONS));
+	const auto v6 = active(CONNSETTING(INCOMING_CONNECTIONS6));
+	if(!v4 && !v6) {
+		return job;
+	}
+
+	job.v6 = !v4;
+	job.bindAddress = v4 ? CONNSETTING(BIND_ADDRESS) : CONNSETTING(BIND_ADDRESS6);
+
+	auto add = [&job](int protocol, const string& port) {
+		const auto number = Util::toInt(port);
+		if(number <= 0 || number > 65535) {
+			return;
+		}
+		const WindowsFirewall::Endpoint endpoint { protocol, static_cast<uint16_t>(number) };
+		if(std::find(job.endpoints.begin(), job.endpoints.end(), endpoint) == job.endpoints.end()) {
+			job.endpoints.push_back(endpoint);
+		}
+	};
+	add(WindowsFirewall::PROTOCOL_TCP, ConnectionManager::getInstance()->getPort());
+	add(WindowsFirewall::PROTOCOL_TCP, ConnectionManager::getInstance()->getSecurePort());
+	add(WindowsFirewall::PROTOCOL_UDP, SearchManager::getInstance()->getPort());
+	return job;
+}
+
+void ConnectivityManager::checkFirewall() {
+#ifdef _WIN32
+	auto job = firewallSettings();
+	if(!job.endpoints.empty()) {
+		startFirewallJob(std::move(job));
+		return;
+	}
+
+	{
+		Lock l(firewallCs);
+		++firewallGeneration;
+		firewallPending = false;
+		firewall.state = FirewallState::NOT_NEEDED;
+		firewall.verdict = WindowsFirewall::Verdict();
+		firewallLogged = WindowsFirewall::Verdict();
+	}
+	fire(ConnectivityManagerListener::FirewallChanged());
+#endif
+}
+
+void ConnectivityManager::allowInFirewall(void* window) {
+#ifdef _WIN32
+	auto job = firewallSettings();
+	if(job.endpoints.empty()) {
+		return;
+	}
+	job.fix = true;
+	job.fixWindow = window;
+	startFirewallJob(std::move(job));
+#else
+	(void)window;
+#endif
+}
+
+void ConnectivityManager::startFirewallJob(FirewallJob&& job) {
+	{
+		Lock l(firewallCs);
+		// a newer check doesn't cancel an allow request that hasn't started yet.
+		if(firewallPending && firewallJob.fix && !job.fix) {
+			job.fix = true;
+			job.fixWindow = firewallJob.fixWindow;
+		}
+		job.generation = ++firewallGeneration;
+		firewallJob = std::move(job);
+		firewallPending = true;
+
+		firewall.state = FirewallState::CHECKING;
+
+		if(!firewallBusy) {
+			firewallBusy = true;
+			// a finished worker only has to exit.
+			if(firewallWorker.joinable()) {
+				firewallWorker.join();
+			}
+			firewallWorker = std::thread([this] { runFirewallJobs(); });
+		}
+	}
+	fire(ConnectivityManagerListener::FirewallChanged());
+}
+
+void ConnectivityManager::runFirewallJobs() {
+	WindowsFirewall::ComScope com;
+	const auto program = WindowsFirewall::normalizeProgram(WindowsFirewall::currentProgram());
+
+	for(;;) {
+		FirewallJob job;
+		{
+			Lock l(firewallCs);
+			if(!firewallPending) {
+				firewallBusy = false;
+				return;
+			}
+			job = std::move(firewallJob);
+			firewallJob = FirewallJob();
+			firewallPending = false;
+			firewallFixRunning = job.fix;
+		}
+
+		const auto fixResult = job.fix ? WindowsFirewall::runElevated(job.fixWindow, "/firewall-allow") : 0;
+		const auto policy = WindowsFirewall::read();
+		const auto network = WindowsFirewall::incomingNetwork(job.v6, job.bindAddress);
+		firewallChecked(job, WindowsFirewall::evaluate(policy, network, program, job.endpoints), fixResult);
+	}
+}
+
+void ConnectivityManager::firewallChecked(const FirewallJob& job, const WindowsFirewall::Verdict& verdict, int fixResult) {
+	if(job.fix) {
+		switch(fixResult) {
+		case WindowsFirewall::HELPER_OK:
+			log(_("Allowed DC++ in Windows Firewall on private and domain networks"));
+			break;
+		case WindowsFirewall::HELPER_CANCELED:
+			log(_("Windows Firewall was not changed; administrator permission was not given"));
+			break;
+		case WindowsFirewall::HELPER_ACCESS_DENIED:
+			log(_("Windows Firewall could not be changed: access denied"), indeterminate, LogMessage::SEV_ERROR);
+			break;
+		case WindowsFirewall::HELPER_NOT_STARTED:
+			log(_("Windows Firewall could not be changed: DC++ could not be started with administrator permission"),
+				indeterminate, LogMessage::SEV_ERROR);
+			break;
+		default:
+			log(str(F_("Windows Firewall could not be changed (error %1%)") % fixResult), indeterminate, LogMessage::SEV_ERROR);
+			break;
+		}
+	}
+
+	string message;
+	auto severity = LogMessage::SEV_INFO;
+	{
+		Lock l(firewallCs);
+		firewallFixRunning = false;
+
+		if(job.generation == firewallGeneration) {
+			firewall.state = FirewallState::CHECKED;
+			firewall.verdict = verdict;
+
+			// report each change once; that the firewall allows DC++ or is off, only after a problem or the allow button.
+			const auto quiet = (verdict.status == WindowsFirewall::STATUS_ALLOWED || verdict.status == WindowsFirewall::STATUS_OFF) &&
+				!firewallLogged.problem() && !job.fix;
+			if(verdict != firewallLogged && !quiet) {
+				message = WindowsFirewall::describe(verdict);
+				if(verdict.problem()) {
+					severity = LogMessage::SEV_WARNING;
+					if(verdict.canFix) {
+						message += ' ';
+						message += _("To allow it, press \"Allow DC++ in Windows Firewall\" in Settings > Connectivity.");
+					}
+				}
+			}
+			firewallLogged = verdict;
+		}
+	}
+
+	if(!message.empty()) {
+		log(std::move(message), indeterminate, severity);
+	}
+	fire(ConnectivityManagerListener::FirewallChanged());
 }
 
 } // namespace dcpp

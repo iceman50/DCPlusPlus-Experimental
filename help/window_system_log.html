@@ -60,6 +60,23 @@
 	<dd><a href="settings_connectivity.html#autoconn">Automatic connectivity setup</a> determined that you have a <a href="non-routable.html">private</a> IP address and it started to discover for a possible gateway (router) capable of automatic port mapping.</dd>
 	<dt>Connectivity: Active mode could not be achieved; a manual configuration is recommended for better connectivity</dt>
 	<dd><a href="settings_connectivity.html#autoconn">Automatic connectivity setup</a> did not find any way to configure any kind of active connection so as a last resort it selected passive connection mode with <a href="https://en.wikipedia.org/wiki/NAT_traversal" target="_blank" class="external">NAT traversal</a> capability.</dd>
+	<dt>Windows Firewall blocks other users from connecting to DC++ ([ports]) on this network ([network]); blocked by: [rule names].</dt>
+	<dt>Windows Firewall has no rule that lets other users connect to DC++ ([ports]) on this network ([network]).</dt>
+	<dt>Windows Firewall blocks all incoming connections on this network ([network]), so other users can't connect to DC++. ...</dt>
+	<dt>This network ([network]) is set to public in Windows, and Windows Firewall doesn't let other users connect to DC++ ([ports]) on public networks. ...</dt>
+	<dd>DC++ is in active mode, but <a href="settings_connectivity.html#firewall">Windows Firewall</a> keeps other users from connecting to it, so downloads from them can time out and searches may not reach DC++. The <a href="settings_connectivity.html#firewall">Connectivity settings</a> page shows the same status and, when DC++ can fix it, the "Allow DC++ in Windows Firewall" button. Each of these messages is shown once when DC++ starts and again when the status changes.</dd>
+	<dt>Refused an incoming connection from [nick] ([IP address]) that no hub asked for; it names [hub address] as the hub that sent it</dt>
+	<dt>Refused an incoming connection from [nick] ([IP address]) that no hub asked for; it doesn't name the hub that sent it</dt>
+	<dd>A user connected to DC++ on an NMDC hub's behalf without any hub having asked for the connection, so DC++ closed it. DC++, AirDC++ and most other clients name the hub that sent them (the "Ref" of their $Lock), so that when a hub sends its users to flood an address with connections, the hub can be found. A single such connection is usually harmless: a user whose request to connect has expired, or who left the hub. Only the first connection that names a hub is shown; the ones after it are counted.</dd>
+	<dt>Refused [number] more incoming connections that no hub asked for, which name [hub address] as the hub that sent them</dt>
+	<dt>Refused [number] more incoming connections that no hub asked for and that don't name the hub that sent them</dt>
+	<dt>Refused [number] more incoming connections that no hub asked for, which name yet other hubs</dt>
+	<dd>How many more such connections came in the last minute, for each hub that they name (DC++ counts up to 50 hubs apart, and the connections that name others together). From 10 in a minute, the message is a warning that adds "this many in a minute suggests that [hub address] is sending its users to flood you with connections": consider leaving that hub. The hub is named by the connecting users, so a user can name another hub falsely, but a flood of many users who name the same hub points at it.</dd>
+	<dt>Allowed DC++ in Windows Firewall on private and domain networks</dt>
+	<dd>The "Allow DC++ in Windows Firewall" button on the <a href="settings_connectivity.html#firewall">Connectivity settings</a> page added the rule that allows DC++.</dd>
+	<dt>Windows Firewall was not changed; administrator permission was not given</dt>
+	<dt>Windows Firewall could not be changed: [reason]</dt>
+	<dd>The "Allow DC++ in Windows Firewall" button did not change Windows Firewall, because the Windows permission prompt was canceled or the change failed.</dd>
 </dl>
 
 <h2>Error messages</h2>

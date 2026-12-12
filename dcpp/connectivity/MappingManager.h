@@ -68,6 +68,7 @@ private:
 	std::atomic_bool needsV4PortMap, needsV6PortMap;
 	unique_ptr<Mapper> working4, working6; /// currently working implementations.
 	uint64_t renewal; /// when the next renewal should happen, if requested by the mapper.
+	bool renewalFailing; /// whether the last renewal failed (it is then tried again every minute).
 
 	MappingManager();
 	virtual ~MappingManager() { }
@@ -78,7 +79,10 @@ private:
 	void close(Mapper& mapper);
 	void log(const string& message, tribool v6 = indeterminate);
 	string deviceString(Mapper& mapper) const;
-	void renewLater(Mapper& mapper);
+	/** Schedule the next renewal when the mapper asks for one; in a minute when this one failed. */
+	void renewLater(Mapper& mapper, bool failed = false);
+	/** Log a renewal that failed after one that worked, or one that worked after failures. */
+	void renewed(Mapper& mapper, bool ok);
 
 	void on(TimerManagerListener::Minute, uint64_t tick) noexcept;
 };

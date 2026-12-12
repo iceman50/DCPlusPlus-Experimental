@@ -62,7 +62,12 @@ bool Mapper_NATPMP::init() {
 		return false;
 	gateway = inet_ntoa(addr);
 
-	return initnatpmp(&nat, 1, addr.s_addr) >= 0;
+	if(initnatpmp(&nat, 1, addr.s_addr) < 0) {
+		return false;
+	}
+	// A new round of mappings (or of renewals): its own grants decide when to renew next.
+	lifetime = 0;
+	return true;
 }
 
 void Mapper_NATPMP::uninit() {
@@ -117,7 +122,10 @@ bool Mapper_NATPMP::add(const string& port, const Protocol protocol, const strin
 	if(sendRequest(port_, protocol, 3600)) {
 		natpmpresp_t response;
 		if(read(response) && response.type == respType(protocol) && response.pnu.newportmapping.mappedpublicport == port_) {
-			lifetime = std::min(3600u, response.pnu.newportmapping.lifetime) / 60;
+			// The router may grant less than asked for (and differently for each mapping): renew in time for the
+			// shortest. Rounding it down to whole minutes, as before, meant no renewal at all under 2 minutes.
+			const auto granted = std::min(3600u, response.pnu.newportmapping.lifetime);
+			lifetime = lifetime ? std::min(lifetime, granted) : granted;
 			return true;
 		}
 	}

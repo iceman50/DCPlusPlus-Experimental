@@ -67,5 +67,43 @@
 		</dd>
 
 		</dl>
+
+	<h2 id="firewall">Windows Firewall</h2>
+	<p>
+	In active mode, other users connect to DC++ on its transfer, encrypted transfer and search
+	ports. Windows Firewall blocks these connections unless a rule allows them, and when its
+	security alert about DC++ is canceled, Windows adds rules that block DC++. DC++ checks
+	Windows Firewall whenever its connectivity settings are applied and when this page is opened;
+	when other users can't connect, a warning appears in the
+	<placeholder><a href="window_system_log.html">System Log</a></placeholder>.
+	</p>
+
+	<dl style="margin-left: 40px;">
+
+		<dt>Status</dt>
+		<dd cshelp="IDH_SETTINGS_CONNECTIVITY_FIREWALL">
+		Shows whether Windows Firewall lets other users connect to DC++ on the network that they
+		connect through, and what stops them when it doesn't: the "Blocks all incoming connections"
+		setting of Windows Security, rules that block DC++ or its ports, or no rule that allows them.
+		When Windows Firewall is off and another firewall is registered with Windows, its name is
+		shown; DC++ can't check other firewalls. Nothing is checked in passive mode, since other users
+		don't connect to DC++ then.
+		<p>DC++ is only allowed on private and domain networks. When the network is set to public in
+		Windows, Windows Firewall keeps other users out; if it is a home or work network, set it to
+		private in the network settings of Windows.</p>
+		</dd>
+
+		<dt>Allow DC++ in Windows Firewall</dt>
+		<dd cshelp="IDH_SETTINGS_CONNECTIVITY_FIREWALL_ALLOW">
+		Available when the status says that DC++ isn't allowed on a private or domain network. Windows
+		asks for administrator permission, then DC++ adds an inbound rule named "DC++ Experimental"
+		that allows this copy of DC++ on private and domain networks, and keeps the rules that block
+		it for public networks only (a rule that blocked it on private or domain networks only is
+		turned off). Rules for some ports or remote addresses only are left alone. The uninstaller
+		removes the rule. The installer can add the same rule with its "Allow DC++ through Windows
+		Firewall" option.
+		</dd>
+
+		</dl>
 </body>
 </html>

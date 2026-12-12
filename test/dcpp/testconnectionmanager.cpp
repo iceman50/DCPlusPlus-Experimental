@@ -9,8 +9,10 @@
 
 #include "testbase.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <thread>
 #include <type_traits>
 
 // Exercise the real manager transitions without opening external connections.
@@ -29,6 +31,7 @@
 #undef private
 
 #include <dcpp/connectivity/ConnectivityManager.h>
+#include <dcpp/core/crypto/CryptoManager.h>
 #include <dcpp/favorites/FavoriteManager.h>
 #include <dcpp/connection/http/HttpManager.h>
 #include <dcpp/events/LogManager.h>
@@ -181,21 +184,106 @@ public:
 
 TEST(testconnections, repeated_nmdc_expectations_remain_valid) {
 	ExpectedMap expected;
-	expected.add("Alice", "Me", "dchub://hub.example");
-	expected.add("Alice", "Me", "DCHUB://HUB.example");
-	expected.add("Bob", "Me", "dchub://hub.example");
+	expected.add("Alice", "Me", "dchub://hub.example", 0);
+	expected.add("Alice", "Me", "DCHUB://HUB.example", 0);
+	expected.add("Bob", "Me", "dchub://hub.example", 0);
+	EXPECT_EQ(1U, expected.count("Alice"));
 	EXPECT_EQ("dchub://hub.example", expected.remove("Alice").second);
 	EXPECT_EQ("dchub://hub.example", expected.remove("Bob").second);
 	EXPECT_TRUE(expected.remove("Alice").second.empty());
 }
 
-TEST(testconnections, ambiguous_nmdc_hubs_are_still_rejected) {
+TEST(testconnections, the_same_nmdc_nick_on_two_hubs_is_expected_from_both) {
+	// Without a referrer, connections take the hubs in the order they were asked.
 	ExpectedMap expected;
-	expected.add("Alice", "Me", "dchub://one.example");
-	expected.add("Alice", "Me", "dchub://two.example");
+	expected.add("Alice", "Me", "dchub://one.example", 0);
+	expected.add("Alice", "Me1", "dchub://two.example", 0);
+	EXPECT_EQ(2U, expected.count("Alice"));
+	EXPECT_EQ(StringPair("Me", "dchub://one.example"), expected.remove("Alice"));
+	EXPECT_EQ(StringPair("Me1", "dchub://two.example"), expected.remove("Alice"));
 	EXPECT_TRUE(expected.remove("Alice").second.empty());
-	expected.add("Alice", "Me", "dchub://one.example");
+
+	// The hub a peer names in its $Lock comes first, however it is written.
+	expected.add("Alice", "Me", "dchub://one.example", 0);
+	expected.add("Alice", "Me", "dchub://two.example:411", 0);
+	EXPECT_EQ("dchub://two.example:411", expected.remove("Alice", "TWO.example").second);
+	EXPECT_EQ("dchub://one.example", expected.remove("Alice", "dchub://two.example").second);
+
+	// A hub that wasn't asked doesn't take one; asking a hub again puts it behind the others.
+	expected.add("Alice", "Me", "dchub://one.example", 0);
+	expected.add("Alice", "Me", "dchub://two.example", 0);
+	expected.add("Alice", "Me", "dchub://one.example", 0);
+	EXPECT_EQ("dchub://two.example", expected.remove("Alice", "three.example:411").second);
 	EXPECT_EQ("dchub://one.example", expected.remove("Alice").second);
+}
+
+TEST(testconnections, nmdc_expectations_expire_after_three_minutes) {
+	ExpectedMap expected;
+	expected.add("Alice", "Me", "dchub://one.example", 1000);
+	expected.add("Bob", "Me", "dchub://one.example", 2000);
+	expected.expire(1000 + ExpectedMap::EXPIRY - 1);
+	EXPECT_EQ(1U, expected.count("Alice"));
+	expected.expire(1000 + ExpectedMap::EXPIRY);
+	EXPECT_EQ(0U, expected.count("Alice"));
+	EXPECT_EQ(1U, expected.count("Bob"));
+
+	// Asking again restarts the wait.
+	expected.add("Bob", "Me", "dchub://one.example", 2000 + ExpectedMap::EXPIRY - 1);
+	expected.expire(2000 + ExpectedMap::EXPIRY);
+	EXPECT_EQ(1U, expected.count("Bob"));
+}
+
+TEST(testconnections, nmdc_hub_addresses_compare_without_protocol_case_or_default_port) {
+	EXPECT_TRUE(ExpectedMap::isSameHub("dchub://Hub.Example", "hub.example:411"));
+	EXPECT_TRUE(ExpectedMap::isSameHub("nmdcs://hub.example:4111/", "NMDCS://HUB.EXAMPLE:4111"));
+	EXPECT_TRUE(ExpectedMap::isSameHub("dchub://[2001:db8::1]", "[2001:db8::1]:411"));
+	EXPECT_FALSE(ExpectedMap::isSameHub("dchub://hub.example:412", "hub.example"));
+	EXPECT_FALSE(ExpectedMap::isSameHub("dchub://hub.example", "other.example"));
+	EXPECT_FALSE(ExpectedMap::isSameHub("dchub://hub.example", ""));
+}
+
+TEST(testconnections, refused_connections_are_logged_once_per_hub_then_counted) {
+	RefusedConnections refused;
+	const uint64_t minute = 60 * 1000;
+
+	// The first from each hub is logged at once; the rest are counted.
+	EXPECT_TRUE(refused.add("flood.example:411", 0));
+	EXPECT_TRUE(refused.add("", 0));
+	for(int i = 0; i < 12; ++i) {
+		EXPECT_FALSE(refused.add("flood.example:411", 1000));
+	}
+	EXPECT_FALSE(refused.add("", 1000));
+
+	auto counts = refused.flush(minute);
+	ASSERT_EQ(2U, counts.size());
+	EXPECT_EQ(make_pair(string(), size_t(1)), counts[0]);
+	EXPECT_EQ(make_pair(string("flood.example:411"), size_t(12)), counts[1]);
+	EXPECT_GE(counts[1].second, RefusedConnections::FLOOD);
+
+	// Counted once; a hub stays known while it is quiet for less than two minutes.
+	EXPECT_TRUE(refused.flush(2 * minute).empty());
+	EXPECT_FALSE(refused.add("flood.example:411", 2 * minute));
+	EXPECT_EQ(1U, refused.flush(3 * minute).size());
+
+	// Then it is forgotten, and its next connection is logged again.
+	refused.flush(6 * minute);
+	EXPECT_TRUE(refused.add("flood.example:411", 6 * minute));
+	EXPECT_TRUE(refused.add("", 6 * minute));
+}
+
+TEST(testconnections, refused_connections_from_too_many_hubs_are_counted_together) {
+	RefusedConnections refused;
+	for(size_t i = 0; i < RefusedConnections::MAX_HUBS; ++i) {
+		EXPECT_TRUE(refused.add("hub" + Util::toString(static_cast<int>(i)) + ".example:411", 0));
+	}
+	EXPECT_FALSE(refused.add("one-more.example:411", 0));
+	EXPECT_FALSE(refused.add("and-another.example:411", 0));
+	EXPECT_FALSE(refused.add("hub0.example:411", 0));
+
+	auto counts = refused.flush(1000);
+	ASSERT_EQ(2U, counts.size());
+	EXPECT_EQ(make_pair(RefusedConnections::OTHER_HUBS, size_t(2)), counts[0]);
+	EXPECT_EQ(make_pair(string("hub0.example:411"), size_t(1)), counts[1]);
 }
 
 TEST_F(ConnectionManagerTest, duplicate_named_user_rules_keep_independent_appearance_sources) {
@@ -501,6 +589,103 @@ TEST_F(ConnectionManagerTest, nmdc_handshake_does_not_reset_other_users_retry_er
 	EXPECT_EQ(alice, uc->getUser());
 	EXPECT_EQ(0, manager->downloads[0].getErrors());
 	EXPECT_EQ(5, manager->downloads[1].getErrors());
+}
+
+TEST_F(ConnectionManagerTest, incoming_nmdc_connections_from_the_same_nick_on_two_hubs_both_download) {
+	const string one = "dchub://one.example", two = "dchub://two.example";
+	auto aliceOne = UserPtr(new User(ClientManager::getInstance()->makeCid("Alice", one)));
+	auto aliceTwo = UserPtr(new User(ClientManager::getInstance()->makeCid("Alice", two)));
+	manager->getCQI(HintedUser(aliceOne, one), CONNECTION_TYPE_DOWNLOAD).setState(ConnectionQueueItem::CONNECTING);
+	manager->getCQI(HintedUser(aliceTwo, two), CONNECTION_TYPE_DOWNLOAD).setState(ConnectionQueueItem::CONNECTING);
+	manager->nmdcExpect("Alice", "Me", one);
+	manager->nmdcExpect("Alice", "Me", two);
+
+	// The handshake replies go to an idle transport, past the plugins.
+	CryptoManager::newInstance();
+	PluginManager::newInstance();
+	PluginManager::getInstance()->shutdown = true;
+	auto incoming = [&] {
+		auto uc = manager->getConnection(true, false);
+		peers.emplace_back(uc);
+		uc->setFlag(UserConnection::FLAG_INCOMING);
+		uc->setState(UserConnection::STATE_SUPNICK);
+		uc->socket = BufferedSocket::getSocket(0);
+		uc->socket->setSocket(unique_ptr<Socket>(new Socket(Socket::TYPE_TCP)));
+		return uc;
+	};
+	const string lock = "EXTENDEDPROTOCOLABCABCABCABCABCABC";
+
+	// The first connection names hub two in its $Lock, though hub one was asked first: it waits for that.
+	auto first = incoming();
+	manager->on(UserConnectionListener::MyNick(), first, "Alice");
+	EXPECT_FALSE(first->getUser());
+	EXPECT_EQ(UserConnection::STATE_SUPNICK, first->getState());
+	manager->on(UserConnectionListener::CLock(), first, lock, "DCPLUSPLUS0.884Ref=two.example:411");
+	EXPECT_EQ(two, first->getHubUrl());
+	EXPECT_EQ(aliceTwo, first->getUser());
+	EXPECT_TRUE(first->isSet(UserConnection::FLAG_DOWNLOAD));
+	EXPECT_EQ(UserConnection::STATE_DIRECTION, first->getState());
+
+	// The second gets the hub that is left, at once.
+	auto second = incoming();
+	manager->on(UserConnectionListener::MyNick(), second, "Alice");
+	EXPECT_EQ(one, second->getHubUrl());
+	EXPECT_EQ(aliceOne, second->getUser());
+	EXPECT_TRUE(second->isSet(UserConnection::FLAG_DOWNLOAD));
+	EXPECT_EQ(UserConnection::STATE_LOCK, second->getState());
+
+	// A third wasn't asked for: it is refused, and logged with the hub that its $Lock names.
+	auto logged = [](const string& text) {
+		size_t count = 0;
+		for(const auto& message: LogManager::getInstance()->getLastLogs()) {
+			if(message->getText().find(text) != string::npos) {
+				++count;
+			}
+		}
+		return count;
+	};
+	auto third = incoming();
+	manager->on(UserConnectionListener::MyNick(), third, "Alice");
+	EXPECT_FALSE(third->getUser());
+	EXPECT_EQ(UserConnection::STATE_SUPNICK, third->getState());
+	manager->on(UserConnectionListener::CLock(), third, lock, "DCPLUSPLUS0.884Ref=dchub://Flood.Example");
+	EXPECT_FALSE(third->getUser());
+	EXPECT_EQ(UserConnection::STATE_SUPNICK, third->getState());
+	EXPECT_EQ(manager->userConnections.end(), std::find(manager->userConnections.begin(), manager->userConnections.end(), third));
+	EXPECT_EQ(1U, logged("Refused an incoming connection from Alice"));
+	EXPECT_EQ(1U, logged("it names flood.example:411 as the hub that sent it"));
+
+	// More from that hub are counted, and the minute's count names it.
+	vector<UserConnection*> flood;
+	for(size_t i = 0; i < RefusedConnections::FLOOD; ++i) {
+		auto uc = incoming();
+		flood.push_back(uc);
+		manager->on(UserConnectionListener::MyNick(), uc, "Flooder" + Util::toString(static_cast<int>(i)));
+		manager->on(UserConnectionListener::CLock(), uc, lock, "DCPLUSPLUS0.884Ref=flood.example:411");
+	}
+	EXPECT_EQ(1U, logged("Refused an incoming connection from"));
+	manager->logRefusedCounts(GET_TICK() + 60 * 1000);
+	EXPECT_EQ(1U, logged("Refused 10 more incoming connections that no hub asked for, which name flood.example:411 as the hub"));
+	EXPECT_EQ(1U, logged("suggests that flood.example:411 is sending its users to flood you with connections"));
+
+	// A connection that names no hub says so.
+	auto unnamed = incoming();
+	manager->on(UserConnectionListener::MyNick(), unnamed, "Bob\x01");
+	manager->on(UserConnectionListener::CLock(), unnamed, lock, "DCPLUSPLUS0.884");
+	EXPECT_EQ(1U, logged("from Bob? that no hub asked for; it doesn't name the hub that sent it"));
+	flood.push_back(unnamed);
+
+	for(auto uc: flood) {
+		BufferedSocket::putSocket(uc->socket);
+		uc->socket = nullptr;
+	}
+	for(auto uc: { first, second, third }) {
+		BufferedSocket::putSocket(uc->socket);
+		uc->socket = nullptr;
+	}
+	BufferedSocket::waitShutdown();
+	PluginManager::deleteInstance();
+	CryptoManager::deleteInstance();
 }
 
 TEST_F(ConnectionManagerTest, incoming_adc_expectations_with_the_same_token_do_not_overwrite_peers) {

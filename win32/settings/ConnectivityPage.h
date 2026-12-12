@@ -36,6 +36,8 @@ private:
 	ButtonPtr detectNow;
 	RichTextBoxPtr log;
 	ButtonPtr edit;
+	LabelPtr firewallStatus;
+	ButtonPtr allowFirewall;
 
 	enum State {
 		STATE_UNKNOWN,
@@ -48,6 +50,7 @@ private:
 	void handleEdit();
 
 	void updateAuto();
+	void updateFirewall();
 	void addLogLine(const tstring& msg);
 
 	// ConnectivityManagerListener
@@ -55,6 +58,7 @@ private:
 	void on(Started) noexcept;
 	void on(Finished) noexcept;
 	void on(SettingChanged) noexcept;
+	void on(FirewallChanged) noexcept;
 };
 
 #endif // !defined(DCPLUSPLUS_WIN32_CONNECTIVITY_PAGE_H)

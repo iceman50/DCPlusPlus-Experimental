@@ -19,6 +19,7 @@
 #ifndef DCPLUSPLUS_DCPP_CONNECTIVITY_MANAGER_H
 #define DCPLUSPLUS_DCPP_CONNECTIVITY_MANAGER_H
 
+#include <dcpp/connectivity/WindowsFirewall.h>
 #include <dcpp/core/thread/CriticalSection.h>
 #include <dcpp/events/LogMessage.h>
 #include <dcpp/settings/SettingsManager.h>
@@ -27,6 +28,7 @@
 #include <dcpp/core/classes/tribool.h>
 
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <variant>
 
@@ -44,11 +46,13 @@ public:
 	typedef X<1> Started;
 	typedef X<2> Finished;
 	typedef X<3> SettingChanged; // auto-detection has been enabled / disabled
+	typedef X<4> FirewallChanged; // see ConnectivityManager::getFirewall
 
 	virtual void on(Message, const string&) noexcept { }
 	virtual void on(Started) noexcept { }
 	virtual void on(Finished) noexcept { }
 	virtual void on(SettingChanged) noexcept { }
+	virtual void on(FirewallChanged) noexcept { }
 };
 
 class ConnectivityManager : public Singleton<ConnectivityManager>, public Speaker<ConnectivityManagerListener>
@@ -67,12 +71,31 @@ public:
 	const string& getStatus(bool v6) const;
 	string getInformation() const;
 
+	/** Whether Windows Firewall lets other users connect to DC++. */
+	struct FirewallState {
+		enum State {
+			NOT_CHECKED, ///< not on Windows, or connectivity isn't set up yet
+			NOT_NEEDED, ///< DC++ isn't in active mode
+			CHECKING,
+			CHECKED
+		} state = NOT_CHECKED;
+		bool fixing = false; ///< the elevated helper is running or about to
+		WindowsFirewall::Verdict verdict;
+	};
+
+	FirewallState getFirewall() const;
+	/** Checks Windows Firewall in the background, for the current connectivity settings. */
+	void checkFirewall();
+	/** Starts DC++ elevated to allow itself in Windows Firewall, then checks again.
+	 * @param window parent of the consent prompt (HWND) */
+	void allowInFirewall(void* window);
+
 private:
 	friend class Singleton<ConnectivityManager>;
 	friend class MappingManager;
 	
 	ConnectivityManager();
-	virtual ~ConnectivityManager() { }
+	virtual ~ConnectivityManager();
 
 	/** Utility funciton to launch detection for one IP version.
 	 * @return Whether port mapping is needed. */
@@ -87,6 +110,21 @@ private:
 	void listen();
 	void disconnect();
 
+	struct FirewallJob {
+		bool v6 = false;
+		string bindAddress;
+		vector<WindowsFirewall::Endpoint> endpoints;
+		bool fix = false;
+		void* fixWindow = nullptr;
+		uint64_t generation = 0;
+	};
+
+	/** The endpoints that other users connect to; none when DC++ isn't in active mode. */
+	FirewallJob firewallSettings() const;
+	void startFirewallJob(FirewallJob&& job);
+	void runFirewallJobs();
+	void firewallChecked(const FirewallJob& job, const WindowsFirewall::Verdict& verdict, int fixResult);
+
 	bool autoDetected;
 	bool running;
 
@@ -99,6 +137,16 @@ private:
 	unordered_map<int, std::variant<bool, int, string>> autoSettings;
 
 	mutable CriticalSection cs;
+
+	FirewallState firewall;
+	FirewallJob firewallJob; ///< the latest settings to check
+	bool firewallPending = false; ///< firewallJob waits for the worker
+	uint64_t firewallGeneration = 0; ///< of the latest request; older results are dropped
+	bool firewallBusy = false; ///< the worker is running
+	bool firewallFixRunning = false; ///< the worker runs the elevated helper
+	WindowsFirewall::Verdict firewallLogged; ///< the verdict that the system log reported last
+	std::thread firewallWorker;
+	mutable CriticalSection firewallCs;
 };
 
 #define CONNSETTING(k) ConnectivityManager::getInstance()->get(SettingsManager::k)

@@ -30,6 +30,17 @@ public:
 
 	static const string name;
 
+	/** In how many minutes mappings granted for lifetimeSeconds should be renewed: at half their lifetime
+	(RFC 6886, 3.3), a minute early for the minute timer that starts the renewal, and after a minute at the
+	soonest. 0 (no renewal) only when no lifetime was granted. */
+	static uint32_t renewalMinutes(uint32_t lifetimeSeconds) {
+		if(!lifetimeSeconds) {
+			return 0;
+		}
+		const auto half = lifetimeSeconds / 2 / 60;
+		return half > 1 ? half - 1 : 1;
+	}
+
 private:
 	bool init();
 	void uninit();
@@ -37,7 +48,7 @@ private:
 	bool add(const string& port, const Protocol protocol, const string& description);
 	bool remove(const string& port, const Protocol protocol);
 
-	uint32_t renewal() const { return lifetime / 2; }
+	uint32_t renewal() const { return renewalMinutes(lifetime); }
 
 	string getDeviceName();
 	string getExternalIP();
@@ -45,7 +56,7 @@ private:
 	const string& getName() const { return name; }
 
 	string gateway;
-	uint32_t lifetime; // in minutes
+	uint32_t lifetime; // the shortest lifetime granted to the mappings of the last round, in seconds
 };
 
 } // dcpp namespace

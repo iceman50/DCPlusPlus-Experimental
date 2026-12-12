@@ -102,7 +102,11 @@ public:
 		FLAG_MCN_NORMAL = FLAG_MCN_SMALL << 1,
 		FLAG_SUPPORTS_ZSTD_GET = FLAG_MCN_NORMAL << 1,
 		FLAG_SUPPORTS_PFT1 = FLAG_SUPPORTS_ZSTD_GET << 1,
-		FLAG_PRIVATE_TRANSFER = FLAG_SUPPORTS_PFT1 << 1
+		FLAG_PRIVATE_TRANSFER = FLAG_SUPPORTS_PFT1 << 1,
+
+		// A download connection with nothing to download: waiting in STATE_IDLE, or closing for want of work.
+		// Unlike the state, which is STATE_UNCONNECTED by then, it is still set when Failed is fired.
+		FLAG_IDLE = FLAG_PRIVATE_TRANSFER << 1
 	};
 
 	enum States {
@@ -249,6 +253,9 @@ public:
 	GETSET(string, token, Token);
 	// Original handshake token, retained when uploads switch to a local queue ID.
 	GETSET(string, protocolToken, ProtocolToken);
+	// The $MyNick of an incoming NMDC connection whose nick is expected from more than one hub, until its
+	// $Lock tells which hub it comes from.
+	GETSET(string, pendingNick, PendingNick);
 	GETSET(string, encoding, Encoding);
 	GETSET(string, port, Port);
 	States getState() const noexcept { return state.load(std::memory_order_relaxed); }

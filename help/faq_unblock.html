@@ -55,14 +55,26 @@ case above applies to you, you may solve the problem sooner if you follow the
 
 <h2>Troubleshooting Windows built-in firewall</h2>
 
-<p>The firewall component included in recent Windows operating systems is enabled by default. While it does not offer a plethora of options, its suitable to use by itself for protection. If it's enabled and you have problems accessing the Internet with DC++ the best practice is to check for and delete existing exception(s) for DC++ then let the operating system properly readd it at next start of the DC++ application. To do this, close DC++ and
-<ul> 
-  <li><u>in Windows 7 or later</u>:
-go to Control Panel -&gt; Windows Firewall -&gt; Allow a program or feature through Windows Firewall. Select DC++ and click Remove.
-  </li>
+<p>Windows Firewall is on by default. It lets DC++ connect to hubs and other users, but other
+users can only connect to DC++ (which they do when DC++ is in active mode) if a rule allows it.
+DC++ checks Windows Firewall when it starts and whenever its connectivity settings change; if
+other users can't connect, it says so in the <a href="window_system_log.html">System Log</a> and on the
+<a href="settings_connectivity.html#firewall">Connectivity settings</a> page, together with the reason.</p>
+<ul>
+  <li>When DC++ isn't allowed, or when rules block it (Windows adds such rules when its security
+alert about DC++ is canceled), press <b>Allow DC++ in Windows Firewall</b> on the Connectivity
+settings page. Windows asks for administrator permission, then DC++ allows itself on private and
+domain networks. The installer does the same when its "Allow DC++ through Windows Firewall" option
+is checked.</li>
+  <li>DC++ is never allowed on public networks. If your home or work network is set to public, set
+it to private in Windows Settings -&gt; Network &amp; internet -&gt; the network's properties.</li>
+  <li>If "Blocks all incoming connections" is checked in Windows Security -&gt; Firewall &amp;
+network protection -&gt; the network, uncheck it, or use passive mode.</li>
+  <li>When an organization manages Windows Firewall with group policy, only its administrator can
+allow DC++.</li>
 </ul>
-Start DC++ again and if a firewall popup window appears asking permission for DC++, click Allow.
-</p>
+<p>To see or remove the rules for DC++ yourself, go to Control Panel -&gt; Windows Defender Firewall
+-&gt; Advanced settings -&gt; Inbound Rules. The rule that DC++ adds is named "DC++ Experimental".</p>
 
 <p>If the above doesn't help its wise to enable logging of packets that the firewall drops for troubleshooting DC++ (or any other applications') access. To do this,
 <ul>

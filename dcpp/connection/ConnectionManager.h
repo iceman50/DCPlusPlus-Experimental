@@ -19,6 +19,7 @@
 #ifndef DCPLUSPLUS_DCPP_CONNECTION_MANAGER_H
 #define DCPLUSPLUS_DCPP_CONNECTION_MANAGER_H
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -77,43 +78,153 @@ private:
 	HintedUser user;
 };
 
+/** The NMDC connections asked for with $ConnectToMe, by the nick that will connect. One nick may be
+expected from several hubs at once: many users have the same nick on several hubs, and each of those
+hubs gets its own $ConnectToMe. */
 class ExpectedMap {
 public:
-	void add(const string& aNick, const string& aMyNick, const string& aHubUrl) {
+	/** How long a $ConnectToMe waits for its connection; a peer that never connects leaves no entry for good. */
+	static constexpr uint64_t EXPIRY = 3 * 60 * 1000;
+
+	void add(const string& aNick, const string& aMyNick, const string& aHubUrl, uint64_t now) {
 		Lock l(cs);
 		auto range = expectedConnections.equal_range(aNick);
 		for(auto i = range.first; i != range.second; ++i) {
-			if(i->second.first == aMyNick && hubHintsEqual(i->second.second, aHubUrl)) {
+			if(i->second.myNick == aMyNick && hubHintsEqual(i->second.hubUrl, aHubUrl)) {
+				// Asked again: it waits from now, behind the hubs asked in the meantime.
+				i->second.tick = now;
+				i->second.order = ++lastOrder;
 				return;
 			}
 		}
-		expectedConnections.emplace(aNick, make_pair(aMyNick, aHubUrl));
+		expectedConnections.emplace(aNick, Expectation { aMyNick, aHubUrl, now, ++lastOrder });
 	}
 
-	StringPair remove(const string& aNick) {
+	size_t count(const string& aNick) const {
+		Lock l(cs);
+		return expectedConnections.count(aNick);
+	}
+
+	/** Take the expectation that a connection from aNick answers: the one from the hub the peer names in
+	its $Lock (aReferrer, which it may leave out), or else the one asked for first. The others stay for the
+	peer's other connections. @return myNick, hubUrl; both empty when nothing is expected from aNick */
+	StringPair remove(const string& aNick, const string& aReferrer = Util::emptyString) {
 		Lock l(cs);
 		auto range = expectedConnections.equal_range(aNick);
 		if(range.first == range.second)
 			return make_pair(Util::emptyString, Util::emptyString);
 
-		auto next = range.first;
-		++next;
-		if(next != range.second) {
-			expectedConnections.erase(range.first, range.second);
-			return make_pair(Util::emptyString, Util::emptyString);
+		auto chosen = range.second;
+		if(!aReferrer.empty()) {
+			chosen = std::find_if(range.first, range.second, [&](const ExpectMap::value_type& i) {
+				return isSameHub(i.second.hubUrl, aReferrer);
+			});
+		}
+		if(chosen == range.second) {
+			chosen = std::min_element(range.first, range.second, [](const ExpectMap::value_type& a, const ExpectMap::value_type& b) {
+				return a.second.order < b.second.order;
+			});
 		}
 
-		StringPair tmp = range.first->second;
-		expectedConnections.erase(range.first);
+		StringPair tmp(chosen->second.myNick, chosen->second.hubUrl);
+		expectedConnections.erase(chosen);
 		return tmp;
 	}
 
-private:
-	/** Nick -> myNick, hubUrl for expected NMDC incoming connections */
-	typedef std::unordered_multimap<string, StringPair> ExpectMap;
-	ExpectMap expectedConnections;
+	void expire(uint64_t now) {
+		Lock l(cs);
+		for(auto i = expectedConnections.begin(); i != expectedConnections.end();) {
+			if(now >= i->second.tick + EXPIRY) {
+				i = expectedConnections.erase(i);
+			} else {
+				++i;
+			}
+		}
+	}
 
-	CriticalSection cs;
+	/** Whether a hub address that a peer gives (the Ref= of its $Lock: a hub URL, or only its host and port)
+	is the hub at hubUrl. The letter case, the protocol and NMDC's default port 411 don't matter. */
+	static bool isSameHub(const string& hubUrl, const string& referrer);
+
+private:
+	struct Expectation {
+		string myNick;
+		string hubUrl;
+		uint64_t tick;
+		uint64_t order;
+	};
+
+	typedef std::unordered_multimap<string, Expectation> ExpectMap;
+	ExpectMap expectedConnections;
+	uint64_t lastOrder = 0;
+
+	mutable CriticalSection cs;
+};
+
+/** Incoming NMDC connections that no hub asked for, by the hub that their $Lock names (Ref=). A hub
+that floods an address with connections sends users who name it, so each hub is logged at its first
+refused connection, then once a minute with how many more came. */
+class RefusedConnections {
+public:
+	/** Hubs counted apart at once; connections that name yet other hubs are counted together. */
+	static constexpr size_t MAX_HUBS = 50;
+	/** Connections in a minute that make a hub's count a warning. */
+	static constexpr size_t FLOOD = 10;
+	/** A hub that sends no connection for this long is logged again at its next one. */
+	static constexpr uint64_t QUIET = 2 * 60 * 1000;
+	/** The key of the connections that name yet other hubs. */
+	static const string OTHER_HUBS;
+
+	/** Counts a connection that names hub (empty when it names none).
+	@return whether to log it now: the first from that hub for a while */
+	bool add(const string& hub, uint64_t now) {
+		Lock l(cs);
+		auto i = hubs.find(hub);
+		if(i == hubs.end() && hubs.size() >= MAX_HUBS) {
+			i = hubs.find(OTHER_HUBS);
+			if(i == hubs.end()) {
+				i = hubs.emplace(OTHER_HUBS, Entry()).first;
+			}
+			++i->second.pending;
+			i->second.lastSeen = now;
+			return false;
+		}
+		if(i != hubs.end()) {
+			++i->second.pending;
+			i->second.lastSeen = now;
+			return false;
+		}
+		hubs[hub].lastSeen = now;
+		return true;
+	}
+
+	/** The hubs that sent connections since they were last logged, and how many; forgets quiet hubs. */
+	vector<std::pair<string, size_t>> flush(uint64_t now) {
+		vector<std::pair<string, size_t>> ret;
+		Lock l(cs);
+		for(auto i = hubs.begin(); i != hubs.end();) {
+			if(i->second.pending > 0) {
+				ret.emplace_back(i->first, i->second.pending);
+				i->second.pending = 0;
+				++i;
+			} else if(now - i->second.lastSeen >= QUIET) {
+				i = hubs.erase(i);
+			} else {
+				++i;
+			}
+		}
+		std::sort(ret.begin(), ret.end());
+		return ret;
+	}
+
+private:
+	struct Entry {
+		size_t pending = 0;
+		uint64_t lastSeen = 0;
+	};
+	unordered_map<string, Entry> hubs;
+
+	mutable CriticalSection cs;
 };
 
 class ConnectionManager :
@@ -129,7 +240,7 @@ public:
 	void cancelPMConnect(const HintedUser& user, const string& token);
 
 	void nmdcExpect(const string& aNick, const string& aMyNick, const string& aHubUrl) {
-		expectedConnections.add(aNick, aMyNick, aHubUrl);
+		expectedConnections.add(aNick, aMyNick, aHubUrl, GET_TICK());
 	}
 
 	void nmdcConnect(const string& aServer, const string& aPort, const string& aMyNick, const string& hubUrl, const string& encoding);
@@ -216,6 +327,7 @@ private:
 	uint64_t nextPMConnectionId = 0;
 
 	ExpectedMap expectedConnections;
+	RefusedConnections refusedConnections;
 
 	struct IncomingFloodState {
 		uint64_t windowStart = 0;
@@ -239,6 +351,11 @@ private:
 
 	void addDownloadConnection(UserConnection* uc);
 	void addNewConnection(UserConnection* uc, ConnectionType type);
+	/** Find the user an NMDC connection is from, by its $MyNick (and, for one we asked for, the hub its $Lock names). */
+	void identifyNmdc(UserConnection* aSource, const string& aNick, const string& aReferrer);
+	/** Logs an incoming NMDC connection that no hub asked for, with the hub it names (see RefusedConnections). */
+	void logRefused(UserConnection* aSource, const string& aNick, const string& aReferrer);
+	void logRefusedCounts(uint64_t aTick);
 
 	ConnectionQueueItem& getCQI(const HintedUser& user, ConnectionType type, const string& token = Util::emptyString);
 	void putCQI(ConnectionQueueItem& cqi);

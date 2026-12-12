@@ -37,7 +37,8 @@ std::atomic_flag MappingManager::busy = ATOMIC_FLAG_INIT;
 MappingManager::MappingManager() :
 needsV4PortMap(false),
 needsV6PortMap(false),
-renewal(0)
+renewal(0),
+renewalFailing(false)
 {
 	// IPv4 mappers.
 	addMapper<Mapper_NATPMP>(false);
@@ -85,6 +86,7 @@ void MappingManager::close(tribool v6) {
 		renewal = 0;
 		TimerManager::getInstance()->removeListener(this);
 	}
+	renewalFailing = false;
 
 	auto closeWorkingMapper = [this](unique_ptr<Mapper>& pMapper) {
 		if(pMapper.get()) {
@@ -126,16 +128,18 @@ int MappingManager::run() {
 
 		ScopedFunctor([&mapper] { mapper.uninit(); });
 		if(!mapper.init()) {
-			// can't renew; try again later.
-			renewLater(mapper);
+			// can't renew; try again soon, before the mappings expire.
+			renewed(mapper, false);
+			renewLater(mapper, true);
 			return 0;
 		}
 
-		auto addRule = [this, &mapper](const string& port, Mapper::Protocol protocol, const string& description) {
-			// just launch renewal requests - don't bother with possible failures.
-			if(!port.empty()) {
-				mapper.open(port, protocol, str(F_("%1% %2% port (%3% %4%)") %
-					APPNAME % description % port % Mapper::protocols[protocol]));
+		bool ok = true;
+		auto addRule = [&ok, &mapper](const string& port, Mapper::Protocol protocol, const string& description) {
+			if(!port.empty() && !mapper.open(port, protocol, str(F_("%1% %2% port (%3% %4%)") %
+				APPNAME % description % port % Mapper::protocols[protocol])))
+			{
+				ok = false;
 			}
 		};
 
@@ -143,7 +147,9 @@ int MappingManager::run() {
 		addRule(secure_port, Mapper::PROTOCOL_TCP, _("Encrypted transfer"));
 		addRule(search_port, Mapper::PROTOCOL_UDP, _("Search"));
 
-		renewLater(mapper);
+		// A mapping that wasn't renewed expires: until it is, other users can't connect to that port.
+		renewed(mapper, ok);
+		renewLater(mapper, !ok);
 		return 0;
 	}
 
@@ -253,11 +259,13 @@ string MappingManager::deviceString(Mapper& mapper) const {
 	return '"' + name + '"';
 }
 
-void MappingManager::renewLater(Mapper& mapper) {
-	auto minutes = mapper.renewal();
+void MappingManager::renewLater(Mapper& mapper, bool failed) {
+	// The mapper's own interval: waiting 10 minutes at least, as before, let mappings granted for less than
+	// 20 minutes expire before their renewal (some routers grant 5 or 10).
+	auto minutes = failed ? 1u : mapper.renewal();
 	if(minutes) {
 		bool addTimer = !renewal;
-		renewal = GET_TICK() + std::max(minutes, 10u) * 60 * 1000;
+		renewal = GET_TICK() + minutes * 60 * 1000;
 		if(addTimer) {
 			TimerManager::getInstance()->addListener(this);
 		}
@@ -266,6 +274,17 @@ void MappingManager::renewLater(Mapper& mapper) {
 		renewal = 0;
 		TimerManager::getInstance()->removeListener(this);
 	}
+}
+
+void MappingManager::renewed(Mapper& mapper, bool ok) {
+	if(ok == !renewalFailing) {
+		return;
+	}
+	renewalFailing = !ok;
+	log(ok ?
+		str(F_("Renewed the port mappings on the %1% device with the %2% interface") % deviceString(mapper) % mapper.getName()) :
+		str(F_("Failed to renew the port mappings on the %1% device with the %2% interface; other users may be unable to connect until they are renewed (trying again every minute)") %
+			deviceString(mapper) % mapper.getName()), false);
 }
 
 void MappingManager::on(TimerManagerListener::Minute, uint64_t tick) noexcept {

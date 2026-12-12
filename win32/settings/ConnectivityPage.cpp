@@ -28,6 +28,7 @@
 
 #include <dwt/widgets/Grid.h>
 #include <dwt/widgets/GroupBox.h>
+#include <dwt/widgets/Label.h>
 #include <dwt/widgets/MessageBox.h>
 
 #include <win32/settings/ConnectivityManualPage.h>
@@ -39,11 +40,13 @@ using dwt::GridInfo;
 using dwt::GroupBox;
 
 ConnectivityPage::ConnectivityPage(dwt::Widget* parent) :
-PropPage(parent, 1, 1),
+PropPage(parent, 2, 1),
 autoDetect(0),
 detectNow(0),
 log(0),
-edit(0)
+edit(0),
+firewallStatus(0),
+allowFirewall(0)
 {
 	setHelpId(IDH_CONNECTIVITYPAGE);
 
@@ -87,6 +90,31 @@ edit(0)
 		edit->onClicked([this] { handleEdit(); });
 	}
 
+	{
+		auto group = grid->addChild(GroupBox::Seed(T_("Windows Firewall")));
+		group->setHelpId(IDH_SETTINGS_CONNECTIVITY_FIREWALL);
+
+		auto cur = group->addChild(Grid::Seed(2, 1));
+		cur->column(0).mode = GridInfo::FILL;
+		cur->column(0).align = GridInfo::STRETCH;
+
+		// the status wraps; labels only measure one line, so its row has room for a few.
+		firewallStatus = cur->addChild(Label::Seed());
+		firewallStatus->setHelpId(IDH_SETTINGS_CONNECTIVITY_FIREWALL);
+		cur->row(0).mode = GridInfo::STATIC;
+		cur->row(0).size = firewallStatus->getTextSize(_T("Ag")).y * 5;
+		cur->row(0).align = GridInfo::STRETCH;
+
+		auto cur2 = cur->addChild(Grid::Seed(1, 1));
+		cur2->column(0).mode = GridInfo::FILL;
+		cur2->column(0).align = GridInfo::BOTTOM_RIGHT;
+
+		allowFirewall = cur2->addChild(Button::Seed(T_("Allow DC++ in Windows Firewall")));
+		allowFirewall->setHelpId(IDH_SETTINGS_CONNECTIVITY_FIREWALL_ALLOW);
+		allowFirewall->setElevationRequired();
+		allowFirewall->onClicked([this] { ConnectivityManager::getInstance()->allowInFirewall(getRoot()->handle()); });
+	}
+
 	PropPage::read(items);
 
 	callAsync([this] {
@@ -107,6 +135,12 @@ edit(0)
 	}
 
 	ConnectivityManager::getInstance()->addListener(this);
+
+	updateFirewall();
+	// the firewall may have changed since the last check.
+	if(!ConnectivityManager::getInstance()->isRunning()) {
+		ConnectivityManager::getInstance()->checkFirewall();
+	}
 }
 
 ConnectivityPage::~ConnectivityPage() {
@@ -139,6 +173,33 @@ void ConnectivityPage::updateAuto() {
 	edit->setEnabled(enable && ConnectivityManager::getInstance()->ok());
 }
 
+void ConnectivityPage::updateFirewall() {
+	const auto firewall = ConnectivityManager::getInstance()->getFirewall();
+	tstring text;
+	switch(firewall.state) {
+	case ConnectivityManager::FirewallState::NOT_CHECKED:
+		text = T_("Windows Firewall will be checked once the connectivity settings are applied.");
+		break;
+	case ConnectivityManager::FirewallState::NOT_NEEDED:
+		text = T_("DC++ is not in active mode, so other users don't connect to it and Windows Firewall doesn't matter.");
+		break;
+	case ConnectivityManager::FirewallState::CHECKING:
+		text = firewall.fixing ? T_("Allowing DC++ in Windows Firewall...") : T_("Checking Windows Firewall...");
+		break;
+	case ConnectivityManager::FirewallState::CHECKED:
+		text = Text::toT(WindowsFirewall::describe(firewall.verdict));
+		if(firewall.verdict.canFix) {
+			text += _T(" ");
+			text += T_("Press the button below to allow DC++ on private and domain networks; Windows asks for administrator permission.");
+		}
+		break;
+	}
+
+	firewallStatus->setText(text);
+	allowFirewall->setEnabled(firewall.state == ConnectivityManager::FirewallState::CHECKED &&
+		firewall.verdict.canFix && !firewall.fixing);
+}
+
 void ConnectivityPage::addLogLine(const tstring& msg) {
 	/// @todo factor out to dwt
 	log->addTextSteady(Text::toT("{\\urtf1\n") + log->rtfEscape(msg + Text::toT("\r\n")) + Text::toT("}\n"));
@@ -167,4 +228,8 @@ void ConnectivityPage::on(Finished) noexcept {
 
 void ConnectivityPage::on(SettingChanged) noexcept {
 	callAsync([this] { updateAuto(); });
+}
+
+void ConnectivityPage::on(FirewallChanged) noexcept {
+	callAsync([this] { updateFirewall(); });
 }
