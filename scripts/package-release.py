@@ -14,8 +14,8 @@ import zlib
 root = Path(__file__).resolve().parent.parent
 binary = root / 'build/release-mingw-x64/bin'
 version = re.search(r'#define VERSIONSTRING "([^"]+)"', (root / 'dcpp/core/version.h').read_text()).group(1)
-assert '-RC' in version, 'Expected a release-candidate version'
-parser = argparse.ArgumentParser(description='Package a clean portable release candidate without personal data.')
+candidate = '-RC' in version
+parser = argparse.ArgumentParser(description='Package a clean portable release without personal data.')
 parser.add_argument('--allow-dirty', action='store_true', help='Build a local review artifact, not a publishable release')
 args = parser.parse_args()
 dirty = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root).strip())
@@ -25,7 +25,7 @@ output.mkdir(parents=True, exist_ok=True)
 revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
 build = re.search(r'DCPP_BUILD_NUMBER (\d+)', (root / 'build/release-mingw-x64/dcpp/version-build.inc').read_text()).group(1)
 database = binary / 'GeoLite2-Country.mmdb'
-validation = subprocess.check_output([str(root / 'build/validate-mmdb.exe'), str(database)], text=True)
+validation = subprocess.check_output([str(root / 'local-tools/validate-mmdb.exe'), str(database)], text=True)
 epoch = int(re.search(r'build_epoch=(\d+)', validation).group(1))
 date = datetime.fromtimestamp(epoch, timezone.utc)
 assert 0 <= (datetime.now(timezone.utc) - date).days <= 30, 'Database snapshot is stale'
@@ -82,7 +82,7 @@ to identify a household, individual, or street address. Data is supplied as-is.
 Configure database updates in the application using your own MaxMind account.
 This package contains no MaxMind account ID or license key.
 '''
-readme = f'''DC++ Experimental {version}, build {build} - Windows x64 portable release candidate
+readme = f'''DC++ Experimental {version}, build {build} - Windows x64 portable {'release candidate' if candidate else 'release'}
 Source commit: {revision}{" (uncommitted local review build)" if dirty else ""}
 Compiler: MinGW-w64 / MSVCRT / Release
 Release: https://github.com/iceman50/DCPlusPlus-Experimental/releases/tag/DCPlusPlus-Experimental-{version}
@@ -100,7 +100,7 @@ Touchscreen panning enhancements activate only on Windows 8.1 and later.
 See TOUCHSCREEN-TESTING.md for the physical-device checklist. Automated pan
 and version-gate checks passed; physical-device validation remains pending.
 
-This is {version}, not the final 0.8842 release. Private Send remains experimental
+{f'This is {version}, not the final 0.8842 release. ' if candidate else ''}Private Send remains experimental
 and disabled by default. See changelog-bfe.txt for the complete changes.
 '''
 extra = {'README.txt': readme + r'''
