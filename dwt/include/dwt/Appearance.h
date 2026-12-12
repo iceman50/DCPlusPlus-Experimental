@@ -142,6 +142,9 @@ public:
 	bool isSystemDark() const { return systemDark; }
 	bool isHighContrast() const { return highContrast; }
 	bool isManual() const { return !highContrast && (dark || rendering == Rendering::CustomPalette); }
+	/** Whether a dark palette is in use (isManual() with a dark background). Windows is then asked
+	 * to draw what it draws for the application, such as its menus and file dialogs, dark too. */
+	bool isDarkPalette() const;
 	/** Windows draws dark what it can (see Rendering::NativeDark); DWT paints the rest, so
 	 * isManual() is true as well. */
 	bool isNativeDark() const { return nativeDark; }

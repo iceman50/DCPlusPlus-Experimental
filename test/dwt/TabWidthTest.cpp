@@ -5,6 +5,7 @@
 #include <dwt/widgets/Container.h>
 
 #include <cstdio>
+#include <vector>
 #include <stdexcept>
 
 namespace {
@@ -18,7 +19,64 @@ dwt::tstring nativeLabel(dwt::TabView* tabs, int index) {
 	data.item.pszText = text;
 	data.item.cchTextMax = 256;
 	check(TabCtrl_GetItem(tabs->handle(), index, &data.item), "Cannot read tab label");
-	return text;
+	// Where DWT paints the strip, no-break spaces at the end keep room for a bold caption and
+	// the close button.
+	dwt::tstring label = text;
+	while(!label.empty() && label.back() == L'\u00a0') label.pop_back();
+	return label;
+}
+
+long textWidth(dwt::TabView* tabs, const dwt::FontPtr& font, const dwt::tstring& text) {
+	HDC dc = ::GetDC(tabs->handle());
+	auto old = ::SelectObject(dc, font->handle());
+	SIZE size {};
+	::GetTextExtentPoint32(dc, text.c_str(), static_cast<int>(text.size()), &size);
+	::SelectObject(dc, old);
+	::ReleaseDC(tabs->handle(), dc);
+	return size.cx;
+}
+
+// A caption the tab has room for must show whole when the tab is selected too: in bold, with
+// the close button beside it.
+void checkRoom(dwt::Window* window, bool ownerDraw, bool closeable) {
+	auto seed = dwt::TabView::Seed();
+	seed.widthConfig = ownerDraw ? 120 : 0;
+	seed.closeable = closeable;
+	if(!ownerDraw) seed.style &= ~TCS_OWNERDRAWFIXED;
+	auto tabs = window->addChild(seed);
+	tabs->resize(dwt::Rectangle(0, 0, tabs->scale(900), tabs->scale(400)));
+	const dwt::tstring captions[] = { L"Finished Downloads", L"Transfers and hashing", L"A", L"Chat and sharing" };
+	std::vector<dwt::Container*> pages;
+	for(auto& caption : captions) {
+		auto page = dwt::WidgetCreator<dwt::Container>::create(tabs);
+		page->setText(caption);
+		tabs->add(page);
+		pages.push_back(page);
+	}
+	const auto manual = dwt::Application::instance().getAppearance().isManual();
+	const long closeRoom = closeable ? tabs->scale(4) + tabs->scale(16) : 0;
+	const auto bold = tabs->getFont()->makeBold();
+	for(int i = 0; i < static_cast<int>(pages.size()); ++i) {
+		RECT rect {};
+		check(TabCtrl_GetItemRect(tabs->handle(), i, &rect), "Cannot read tab bounds");
+		const long width = rect.right - rect.left;
+		if(ownerDraw) {
+			check(width == tabs->scale(120) + closeRoom, "Owner-drawn tabs lost the configured width or the close button's room");
+		} else if(manual) {
+			check(width >= 2 * tabs->scale(4) + textWidth(tabs, bold, captions[i]) + closeRoom,
+				"A native-style tab DWT paints has no room for its bold caption and the close button");
+		} else {
+			check(nativeLabel(tabs, i) == captions[i], "A tab Windows paints got padding in its label");
+			wchar_t text[256] {};
+			struct { TCITEM item { TCIF_TEXT }; ULONG_PTR extra[2] {}; } data;
+			data.item.pszText = text;
+			data.item.cchTextMax = 256;
+			check(TabCtrl_GetItem(tabs->handle(), i, &data.item) && captions[i] == text,
+				"A tab Windows paints got padding in its label");
+		}
+	}
+	for(auto page : pages) tabs->remove(page);
+	::DestroyWindow(tabs->handle());
 }
 
 void checkWidth(dwt::Window* window, bool ownerDraw, bool buttons) {
@@ -88,9 +146,10 @@ int dwtMain(dwt::Application& app) {
 			app.getAppearance().configure(mode, dwt::Appearance::defaultPalette());
 			for(bool ownerDraw : { false, true }) {
 				for(bool buttons : { false, true }) checkWidth(window, ownerDraw, buttons);
+				for(bool closeable : { false, true }) checkRoom(window, ownerDraw, closeable);
 			}
 		}
-		std::puts("PASS: live tab width, row layout, selection, custom labels and width restoration in light/dark modes");
+		std::puts("PASS: live tab width, row layout, selection, custom labels, width restoration and caption room in light/dark modes");
 	} catch(const std::exception& error) {
 		std::fprintf(stderr, "FAIL: %s\n", error.what());
 		result = 1;

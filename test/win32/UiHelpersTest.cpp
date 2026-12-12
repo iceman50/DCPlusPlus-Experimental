@@ -10,6 +10,7 @@
 #include <win32/util/LinkActions.h>
 #include <win32/dialog/ParamDlg.h>
 #include <win32/dialog/FilePickers.h>
+#include <win32/MainWindow.h>
 #include <win32/settings/BandwidthLimitPage.h>
 #include <win32/settings/ExpertsPage.h>
 #include <dcpp/user/CID.h>
@@ -75,6 +76,33 @@ void downloadToFolder() {
 
 	settings->set(SettingsManager::LAST_DOWNLOAD_TO_FOLDER, base + "gone\\");
 	check(FilePickers::getDownloadToFolder() == Text::toT(downloads), "Download to > Browse started in a folder that no longer exists");
+}
+
+void experimentalToolbarButton() {
+	check(MainWindow::withExperimentalButton("PublicHubs,,Reconnect,Settings,Notepad,,CSHelp") ==
+		"PublicHubs,,Reconnect,Settings,Experimental,Notepad,,CSHelp", "The Experimental button did not go after Settings");
+	check(MainWindow::withExperimentalButton("Settings,Experimental") == "Settings,Experimental", "A layout with the Experimental button changed");
+	check(MainWindow::withExperimentalButton("Experimental,,Search") == "Experimental,,Search", "A moved Experimental button was added again");
+	check(MainWindow::withExperimentalButton("Search,,Notepad,") == "Search,,Notepad,,Experimental", "The Experimental button was not added at the end");
+	check(MainWindow::withExperimentalButton("") == "Experimental", "An empty layout did not get the Experimental button");
+
+	auto settings = SettingsManager::getInstance();
+	settings->unset(SettingsManager::TOOLBAR);
+	settings->set(SettingsManager::TOOLBAR_EXPERIMENTAL_ADDED, false);
+	MainWindow::addExperimentalToolbarButton();
+	check(settings->isDefault(SettingsManager::TOOLBAR) && settings->get(SettingsManager::TOOLBAR_EXPERIMENTAL_ADDED),
+		"The default toolbar layout was saved instead of being left to the default");
+
+	settings->set(SettingsManager::TOOLBAR, string("Search,Settings,Notepad"));
+	settings->set(SettingsManager::TOOLBAR_EXPERIMENTAL_ADDED, false);
+	MainWindow::addExperimentalToolbarButton();
+	check(settings->get(SettingsManager::TOOLBAR) == "Search,Settings,Experimental,Notepad" && settings->get(SettingsManager::TOOLBAR_EXPERIMENTAL_ADDED),
+		"A saved toolbar layout did not get the Experimental button");
+
+	settings->set(SettingsManager::TOOLBAR, string("Search,Settings,Notepad"));
+	MainWindow::addExperimentalToolbarButton();
+	check(settings->get(SettingsManager::TOOLBAR) == "Search,Settings,Notepad", "A removed Experimental button came back");
+	settings->unset(SettingsManager::TOOLBAR);
 }
 
 void manualLimitControls() {
@@ -317,6 +345,7 @@ int dwtMain(dwt::Application&) {
 		tableSettings();
 		chatAndLinks();
 		downloadToFolder();
+		experimentalToolbarButton();
 		manualLimitControls();
 		dialogBorderPreference();
 		privateIdCanBeRegenerated();
@@ -328,7 +357,7 @@ int dwtMain(dwt::Application&) {
 		TimerManager::deleteInstance();
 		SettingsManager::deleteInstance();
 		ResourceManager::deleteInstance();
-		std::puts("UI table settings, chat commands, manual 16 GiB/s limit controls, magnets and color helpers passed.");
+		std::puts("UI table settings, chat commands, the Download to folder, the Experimental toolbar button, manual 16 GiB/s limit controls, magnets and color helpers passed.");
 		return 0;
 	} catch(const std::exception& e) {
 		std::fprintf(stderr, "%s\n", e.what());

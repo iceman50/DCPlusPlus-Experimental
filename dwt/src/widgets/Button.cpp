@@ -235,7 +235,13 @@ Point Button::getPreferredSize() {
 	if(!sendMessage(BCM_GETIDEALSIZE, 0, reinterpret_cast<LPARAM>(&size))) {
 		dwtassert(false, "Button: BCM_GETIDEALSIZE failed");
 	}
-	return Point(size.cx, size.cy);
+	Point ret(size.cx, size.cy);
+	if(isManualAppearance() && getAppearancePolicy() != AppearancePolicy::Native) {
+		// Drawn by appearance_detail::drawButton, which spaces the caption and an image more
+		// than the size Windows asks for allows.
+		ret.x = std::max(ret.x, appearance_detail::buttonContentWidth(*this));
+	}
+	return ret;
 }
 
 }

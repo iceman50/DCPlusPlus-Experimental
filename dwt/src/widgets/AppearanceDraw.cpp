@@ -201,6 +201,24 @@ ButtonImage getButtonImage(Button& button, bool disabled, bool pressed, bool hot
 	return image;
 }
 
+void paintButtonImage(Canvas& canvas, const ButtonImage& image, const Point& pos, bool disabled)
+{
+	const long x = pos.x;
+	const long y = pos.y;
+	if(image.list) {
+		ImageList_Draw(image.list, image.index, canvas.handle(), x, y,
+			ILD_TRANSPARENT);
+	} else if(image.icon) {
+		::DrawIconEx(canvas.handle(), x, y, image.icon, image.size.x,
+			image.size.y, 0, nullptr, disabled ? DI_NORMAL : DI_NORMAL);
+	} else if(image.bitmap) {
+		const UINT state = DST_BITMAP | (disabled ? DSS_DISABLED : DSS_NORMAL);
+		::DrawState(canvas.handle(), nullptr, nullptr,
+			reinterpret_cast<LPARAM>(image.bitmap), 0, x, y,
+			image.size.x, image.size.y, state);
+	}
+}
+
 void drawButtonImage(Canvas& canvas, const ButtonImage& image, const Rectangle& bounds, Rectangle& textRect, bool hasText, bool disabled)
 {
 	if(image.size.x <= 0 || image.size.y <= 0) {
@@ -239,18 +257,110 @@ void drawButtonImage(Canvas& canvas, const ButtonImage& image, const Rectangle& 
 		break;
 	}
 
-	if(image.list) {
-		ImageList_Draw(image.list, image.index, canvas.handle(), x, y,
-			ILD_TRANSPARENT);
-	} else if(image.icon) {
-		::DrawIconEx(canvas.handle(), x, y, image.icon, image.size.x,
-			image.size.y, 0, nullptr, disabled ? DI_NORMAL : DI_NORMAL);
-	} else if(image.bitmap) {
-		const UINT state = DST_BITMAP | (disabled ? DSS_DISABLED : DSS_NORMAL);
-		::DrawState(canvas.handle(), nullptr, nullptr,
-			reinterpret_cast<LPARAM>(image.bitmap), 0, x, y,
-			image.size.x, image.size.y, state);
+	paintButtonImage(canvas, image, Point(x, y), disabled);
+}
+
+/* The spacing drawButton keeps around a single-line push button's caption and between its image
+ * and the caption. Windows sizes a button with its own, smaller text margins and no such gap, so
+ * a button that is too narrow for the caption this way gets those margins and a small gap. */
+struct PushSpacing {
+	long left, right, top, bottom, gap;
+};
+
+PushSpacing pushSpacing(Button& button, bool split, bool compact)
+{
+	// BCM_GETTEXTMARGIN returns four inset distances, not a bounding box.
+	const auto margin = button.getTextMargin();
+	const long side = button.scale(compact ? 2 : 5);
+	PushSpacing spacing = { std::max<long>(side, margin.left()),
+		std::max<long>(side, margin.right()), std::max<long>(2, margin.top()),
+		std::max<long>(2, margin.bottom()), button.scale(compact ? 2 : 5) };
+	if(split) {
+		// The arrow's part follows the caption.
+		spacing.right = button.scale(3);
 	}
+	return spacing;
+}
+
+long splitArrowWidth(Button& button, long buttonWidth)
+{
+	BUTTON_SPLITINFO info = { BCSIF_SIZE };
+	button.sendMessage(BCM_GETSPLITINFO, 0, reinterpret_cast<LPARAM>(&info));
+	const long width = info.size.cx > 0 ? info.size.cx : button.scale(20);
+	return buttonWidth < 0 ? width : std::min<long>(width, std::max(0L, buttonWidth / 3));
+}
+
+/* Where the caption (and an image) of a push button go: inside its spacing and, on a split
+ * button, left of the arrow's part. */
+Rectangle pushArea(Button& button, const Rectangle& bounds, bool split, const PushSpacing& spacing)
+{
+	const long arrow = split ? splitArrowWidth(button, bounds.width()) : 0;
+	return Rectangle(bounds.left() + spacing.left, bounds.top() + spacing.top,
+		std::max(0L, bounds.width() - arrow - spacing.left - spacing.right),
+		std::max(0L, bounds.height() - spacing.top - spacing.bottom));
+}
+
+bool laysOutPushButton(DWORD style, const ButtonImage& image)
+{
+	const DWORD type = style & BS_TYPEMASK;
+	return type != BS_COMMANDLINK && type != BS_DEFCOMMANDLINK && !(style & BS_MULTILINE) &&
+		(!image.list || image.alignment == BUTTON_IMAGELIST_ALIGN_LEFT);
+}
+
+long imagePartWidth(const ButtonImage& image)
+{
+	return image.size.x > 0 && image.size.y > 0 ?
+		image.margin.left + image.size.x + image.margin.right : 0;
+}
+
+/* The caption's width on one line as drawButton draws it: an & marks the access key and takes
+ * no room. */
+long captionWidth(Button& button, const tstring& text)
+{
+	if(text.empty()) {
+		return 0;
+	}
+	UpdateCanvas canvas(&button);
+	auto selectFont = canvas.select(*button.getFont());
+	RECT rect = { 0, 0, 0, 0 };
+	::DrawText(canvas.handle(), text.c_str(), static_cast<int>(text.size()), &rect,
+		DT_CALCRECT | DT_SINGLELINE);
+	return rect.right - rect.left;
+}
+
+long neededWidth(const PushSpacing& spacing, const ButtonImage& image, long caption, long arrow)
+{
+	const long imagePart = imagePartWidth(image);
+	return spacing.left + imagePart + (imagePart && caption ? spacing.gap : 0) + caption +
+		spacing.right + arrow;
+}
+
+ButtonLayout layoutPush(Button& button, const Rectangle& bounds, const ButtonImage& image,
+	const tstring& text, bool split)
+{
+	const long caption = captionWidth(button, text);
+	const long arrow = split ? splitArrowWidth(button, bounds.width()) : 0;
+	auto spacing = pushSpacing(button, split, false);
+	if(neededWidth(spacing, image, caption, arrow) > bounds.width()) {
+		spacing = pushSpacing(button, split, true);
+	}
+	const auto area = pushArea(button, bounds, split, spacing);
+
+	ButtonLayout layout;
+	layout.text = area;
+	const long imagePart = imagePartWidth(image);
+	if(!imagePart) {
+		return layout;
+	}
+	layout.image = Rectangle(area.left() + image.margin.left,
+		area.top() + std::max(0L, (area.height() - image.size.y) / 2),
+		image.size.x, image.size.y);
+	if(!text.empty()) {
+		const long textLeft = area.left() + imagePart + spacing.gap;
+		layout.text = Rectangle(textLeft, area.top(),
+			std::max(0L, area.right() - image.margin.right - textLeft), area.height());
+	}
+	return layout;
 }
 
 void drawSmallCheck(Canvas& canvas, const Rectangle& box, bool checked, bool indeterminate, bool disabled, const Appearance::Palette& colors)
@@ -517,21 +627,8 @@ LRESULT drawButton(Button& button, NMCUSTOMDRAW& data, const Appearance::Palette
 	}
 	drawSurface(canvas, bounds, background, border);
 
-	// BCM_GETTEXTMARGIN returns four inset distances, not a bounding box.
-	const auto margin = button.getTextMargin();
-	const auto left = std::max<long>(button.scale(5), margin.left());
-	const auto right = std::max<long>(button.scale(5), margin.right());
-	const auto top = std::max<long>(2, margin.top());
-	const auto bottom = std::max<long>(2, margin.bottom());
-	Rectangle textRect(bounds.left() + left, bounds.top() + top,
-		std::max(0L, bounds.width() - left - right),
-		std::max(0L, bounds.height() - top - bottom));
 	if(splitButton) {
-		BUTTON_SPLITINFO info = { BCSIF_SIZE };
-		button.sendMessage(BCM_GETSPLITINFO, 0,
-			reinterpret_cast<LPARAM>(&info));
-		const long arrowWidth = std::min<long>(info.size.cx > 0 ? info.size.cx :
-			button.scale(20), std::max(0L, bounds.width() / 3));
+		const long arrowWidth = splitArrowWidth(button, bounds.width());
 		const long separator = bounds.right() - arrowWidth;
 		Pen separatorPen(colors.border, Pen::Solid, 1);
 		{
@@ -542,16 +639,24 @@ LRESULT drawButton(Button& button, NMCUSTOMDRAW& data, const Appearance::Palette
 		drawArrow(canvas, Rectangle(separator, bounds.top(), arrowWidth,
 			bounds.height()), true, false, foreground,
 			std::max(2, button.scale(3)));
-		textRect.size.x = std::max(0L,
-			separator - textRect.left() - button.scale(3));
 	}
 
 	const auto text = button.getText();
 	const auto image = getButtonImage(button, disabled, pressed, hot,
 		defaultButton);
-	const auto imageBounds = textRect;
-	drawButtonImage(canvas, image, imageBounds, textRect,
-		!text.empty(), disabled);
+	Rectangle textRect;
+	if(laysOutPushButton(style, image)) {
+		const auto parts = layoutPush(button, bounds, image, text, splitButton);
+		textRect = parts.text;
+		if(parts.image.width() > 0) {
+			paintButtonImage(canvas, image, parts.image.pos, disabled);
+		}
+	} else {
+		textRect = pushArea(button, bounds, splitButton, pushSpacing(button, splitButton, false));
+		const auto imageBounds = textRect;
+		drawButtonImage(canvas, image, imageBounds, textRect,
+			!text.empty(), disabled);
+	}
 	if(pressed) textRect.pos += Point(1, 1);
 	auto transparent = canvas.setBkMode(true);
 	canvas.setTextColor(foreground);
@@ -593,6 +698,39 @@ LRESULT drawButton(Button& button, NMCUSTOMDRAW& data, const Appearance::Palette
 			std::max(0L, bounds.height() - 6)), foreground);
 	}
 	return CDRF_SKIPDEFAULT;
+}
+
+ButtonLayout layoutButtonContent(Button& button, const Rectangle& bounds)
+{
+	const DWORD style = static_cast<DWORD>(::GetWindowLongPtr(button.handle(), GWL_STYLE));
+	const DWORD type = style & BS_TYPEMASK;
+	const bool split = type == BS_SPLITBUTTON || type == BS_DEFSPLITBUTTON;
+	const auto image = getButtonImage(button, false, false, false, false);
+	if(laysOutPushButton(style, image)) {
+		return layoutPush(button, bounds, image, button.getText(), split);
+	}
+	ButtonLayout layout;
+	layout.text = pushArea(button, bounds, split, pushSpacing(button, split, false));
+	return layout;
+}
+
+long buttonContentWidth(Button& button)
+{
+	const DWORD style = static_cast<DWORD>(::GetWindowLongPtr(button.handle(), GWL_STYLE));
+	const DWORD type = style & BS_TYPEMASK;
+	const bool checkOrRadio = type == BS_CHECKBOX || type == BS_AUTOCHECKBOX ||
+		type == BS_3STATE || type == BS_AUTO3STATE || type == BS_RADIOBUTTON ||
+		type == BS_AUTORADIOBUTTON;
+	if(type == BS_GROUPBOX || type == BS_OWNERDRAW || (checkOrRadio && !(style & BS_PUSHLIKE))) {
+		return 0;
+	}
+	const auto image = getButtonImage(button, false, false, false, false);
+	if(!laysOutPushButton(style, image)) {
+		return 0;
+	}
+	const bool split = type == BS_SPLITBUTTON || type == BS_DEFSPLITBUTTON;
+	return neededWidth(pushSpacing(button, split, false), image, captionWidth(button, button.getText()),
+		split ? splitArrowWidth(button, -1) : 0);
 }
 
 LRESULT drawHeader(Header& header, NMCUSTOMDRAW& data, const Appearance::Palette& configured)

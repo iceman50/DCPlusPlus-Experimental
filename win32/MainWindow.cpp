@@ -541,6 +541,8 @@ void MainWindow::initToolbar() {
 		IDH_TOOLBAR_RECENT, nullptr, [this](const dwt::ScreenCoordinate& pt) { handleRecent(pt); });
 	toolbar->addButton("Settings", IconManager::toolbarIcon(IDI_SETTINGS), 0, T_("Settings"), false,
 		IDH_TOOLBAR_SETTINGS, [this] { handleSettings(); });
+	toolbar->addButton(ExperimentalFrame::id, IconManager::toolbarIcon(IDI_EXPERT), 0, T_("Experimental"), false,
+		IDH_TOOLBAR_EXPERIMENTAL, [this] { ExperimentalFrame::openWindow(getTabView()); });
 	toolbar->addButton(NotepadFrame::id, IconManager::toolbarIcon(IDI_NOTEPAD), 0, T_("Notepad"), false,
 		IDH_TOOLBAR_NOTEPAD, [this] { NotepadFrame::openWindow(getTabView()); });
 	toolbar->addButton("Refresh", IconManager::toolbarIcon(IDI_REFRESH), 0, T_("Refresh file list"), false,
@@ -578,12 +580,14 @@ void MainWindow::initToolbar() {
 			"Recents" + comma +
 			comma +
 			"Settings" + comma +
+			ExperimentalFrame::id + comma +
 			NotepadFrame::id + comma +
 			comma +
 			"Plugins" + comma +
 			comma +
 			"CSHelp");
 	}
+	addExperimentalToolbarButton();
 	toolbar->setLayout(StringTokenizer<string>(SETTING(TOOLBAR), ',').getTokens());
 	toolbar->onCustomized([this] { handleToolbarCustomized(); });
 	toolbar->onCustomizeHelp([this] { HelpService::helpId(toolbar, IDH_CUSTOMIZE_TB); });
@@ -595,6 +599,44 @@ void MainWindow::initToolbar() {
 	initThemeSelector();
 
 	viewMenu->checkItem(viewIndexes["Toolbar"], true);
+}
+
+string MainWindow::withExperimentalButton(const string& layout) {
+	// Empty items are separators, so the layout is split by hand to keep them.
+	StringList items;
+	string::size_type start = 0;
+	for(;;) {
+		const auto end = layout.find(',', start);
+		items.push_back(layout.substr(start, end == string::npos ? string::npos : end - start));
+		if(end == string::npos) break;
+		start = end + 1;
+	}
+	if(find(items.begin(), items.end(), ExperimentalFrame::id) != items.end()) {
+		return layout;
+	}
+
+	auto settings = find(items.begin(), items.end(), "Settings");
+	if(settings != items.end()) {
+		items.insert(settings + 1, ExperimentalFrame::id);
+	} else if(layout.empty()) {
+		items.front() = ExperimentalFrame::id;
+	} else {
+		items.push_back(ExperimentalFrame::id);
+	}
+	return Util::toString(string(","), items);
+}
+
+void MainWindow::addExperimentalToolbarButton() {
+	auto settings = SettingsManager::getInstance();
+	if(settings->get(SettingsManager::TOOLBAR_EXPERIMENTAL_ADDED)) {
+		return;
+	}
+	// The default layout has it; a layout saved before the button existed gets it once, and keeps
+	// it removed if it is taken off afterwards.
+	if(!settings->isDefault(SettingsManager::TOOLBAR)) {
+		settings->set(SettingsManager::TOOLBAR, withExperimentalButton(SETTING(TOOLBAR)));
+	}
+	settings->set(SettingsManager::TOOLBAR_EXPERIMENTAL_ADDED, true);
 }
 
 void MainWindow::initThemeSelector() {

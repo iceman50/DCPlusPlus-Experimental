@@ -246,6 +246,19 @@ private:
 	void handlePainting(PaintCanvas& canvas);
 
 	tstring formatTitle(tstring title);
+	/** A caption cut to the configured number of characters (native-style tabs). */
+	tstring cutTitle(tstring title) const;
+	/** The text a tab gets in the native control, which sizes the tab for it in the regular
+	 * font: the cut caption and, when DWT paints the strip, spaces that make room for the
+	 * caption in bold and the close button. */
+	tstring itemText(const tstring& caption);
+	/** Give native-style tabs their item texts again, after the painting or the fonts changed. */
+	void refreshItemTexts();
+	/** Room the close button of the selected tab takes beside the caption; 0 when tabs can't be
+	 * closed from the strip. */
+	int closeRoom() const;
+	/** Owner-drawn tabs are as wide as configured, plus the close button's room. */
+	void updateMinTabWidth();
 	void layout();
 
 	/** @internal add an icon to the icon cache.

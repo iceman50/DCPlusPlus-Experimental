@@ -59,6 +59,19 @@ void drawRadioGlyph(Canvas& canvas, const Rectangle& bounds, COLORREF background
 	COLORREF fill, COLORREF border, bool checked);
 
 LRESULT drawButton(Button& button, NMCUSTOMDRAW& data, const Appearance::Palette& palette);
+
+/** Where drawButton puts the image and the caption of a push button within bounds (the image
+ * rectangle is empty when the button has none). The caption gets the room it needs whenever the
+ * button has it, at the expense of the spacing around it. */
+struct ButtonLayout {
+	Rectangle image;
+	Rectangle text;
+};
+ButtonLayout layoutButtonContent(Button& button, const Rectangle& bounds);
+/** The width drawButton needs to show a push button's image and its whole caption with normal
+ * spacing; 0 for buttons it doesn't lay out this way (check boxes, radio buttons, command links,
+ * multiline captions and image lists not aligned left). */
+long buttonContentWidth(Button& button);
 LRESULT drawHeader(Header& header, NMCUSTOMDRAW& data, const Appearance::Palette& palette);
 LRESULT drawToolBar(ToolBar& toolbar, NMTBCUSTOMDRAW& data, const Appearance::Palette& palette);
 

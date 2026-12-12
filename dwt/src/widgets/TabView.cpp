@@ -206,7 +206,7 @@ void TabView::create(const Seed & cs) {
 
 		if(widthConfig < 100)
 			widthConfig = 100;
-		TabCtrl_SetMinTabWidth(handle(), scale(static_cast<int>(widthConfig)));
+		updateMinTabWidth();
 
 		closeIcon = cs.closeIcon;
 		if(closeIcon) {
@@ -275,7 +275,7 @@ void TabView::add(ContainerPtr w, const IconPtr& icon) {
 	item.data.tabInfo = ti;
 	
 	if(!hasStyle(TCS_OWNERDRAWFIXED)) {
-		ti->text = formatTitle(w->getText());
+		ti->text = itemText(w->getText());
 		item.tabItem.mask |= TCIF_TEXT;
 		item.tabItem.pszText = const_cast<LPTSTR>(ti->text.c_str());
 	}
@@ -543,7 +543,7 @@ void TabView::handleTextChanging(ContainerPtr w, const tstring& newText) {
 			redraw(i);
 		} else {
 			const auto& custom = getTabInfo(i)->customText;
-			setText(i, formatTitle(custom.empty() ? newText : custom));
+			setText(i, itemText(custom.empty() ? newText : custom));
 			layout();
 		}
 
@@ -553,9 +553,58 @@ void TabView::handleTextChanging(ContainerPtr w, const tstring& newText) {
 }
 
 tstring TabView::formatTitle(tstring title) {
-	if(widthConfig)
+	return util::escapeMenu(cutTitle(std::move(title)));
+}
+
+tstring TabView::cutTitle(tstring title) const {
+	if(widthConfig && !hasStyle(TCS_OWNERDRAWFIXED))
 		util::cutStr(title, widthConfig);
-	return util::escapeMenu(title);
+	return title;
+}
+
+tstring TabView::itemText(const tstring& caption) {
+	auto text = formatTitle(caption);
+	if(!isManualAppearance() || !font || !boldFont) {
+		return text;
+	}
+	/* The native control sizes the tab for its text in the regular font, but DWT shows the caption
+	of the selected or a marked tab in bold, and the close button beside the selected one. Spaces
+	at the end of the text, which nothing shows, keep room for both. */
+	const auto shown = cutTitle(caption);
+	UpdateCanvas canvas(this);
+	long extra = closeRoom();
+	{
+		auto selectBold(canvas.select(*boldFont));
+		extra += canvas.getTextExtent(shown).x;
+	}
+	auto selectRegular(canvas.select(*font));
+	extra -= canvas.getTextExtent(shown).x;
+	const long space = std::max(1L, canvas.getTextExtent(tstring(1, _T('\u00a0'))).x);
+	if(extra > 0) {
+		text.append(static_cast<size_t>((extra + space - 1) / space), _T('\u00a0'));
+	}
+	return text;
+}
+
+void TabView::refreshItemTexts() {
+	if(hasStyle(TCS_OWNERDRAWFIXED)) {
+		return;
+	}
+	for(size_t i = 0, n = size(); i < n; ++i) {
+		if(auto info = getTabInfo(static_cast<int>(i))) {
+			setText(static_cast<unsigned>(i), itemText(getTabText(info->w)));
+		}
+	}
+	layout();
+}
+
+int TabView::closeRoom() const {
+	// As draw() lays it out: a margin, then the button.
+	return closeable ? scale(4) + scale(16) : 0;
+}
+
+void TabView::updateMinTabWidth() {
+	TabCtrl_SetMinTabWidth(handle(), scale(static_cast<int>(widthConfig)) + closeRoom());
 }
 
 void TabView::setWidthConfig(unsigned width) {
@@ -564,13 +613,10 @@ void TabView::setWidthConfig(unsigned width) {
 	if(widthConfig == width) return;
 	widthConfig = width;
 	if(ownerDraw) {
-		TabCtrl_SetMinTabWidth(handle(), scale(static_cast<int>(widthConfig)));
+		updateMinTabWidth();
 	} else {
 		// Rebuild from the full label so widening restores previously truncated text.
-		for(size_t i = 0; i < size(); ++i) {
-			auto info = getTabInfo(static_cast<int>(i));
-			setText(static_cast<unsigned>(i), formatTitle(getTabText(info->w)));
-		}
+		refreshItemTexts();
 	}
 	// Geometry (including the number of rows) can change while the mouse is down.
 	closeRect = Rectangle();
@@ -1025,25 +1071,44 @@ void TabView::draw(Canvas& canvas, unsigned index, Rectangle&& rect, bool isSele
 		rect.size.x -= size.x;
 	}
 
-	if(isSelected && closeable)
-		rect.size.x -= margin.x + scale(16); // keep some space for the 'X' button
-
-	const tstring text = getTabText(ti->w);
+	/* The close button of the selected tab has room of its own beside the caption, so a caption
+	 * the tab's width has room for shows whole whether the tab is selected or not. Each tab
+	 * keeps that room (owner-drawn tabs are wider by it, native-style ones get it from
+	 * itemText), and an unselected caption is centered on the whole tab. */
+	Rectangle captionRoom = rect;
+	captionRoom.size.x = std::max(0L, rect.size.x - closeRoom());
+	const tstring text = hasStyle(TCS_OWNERDRAWFIXED) ? getTabText(ti->w) : cutTitle(getTabText(ti->w));
+	bool bold = isSelected || ti->marked;
+	if(bold) {
+		// Bold is wider: a caption that fits only in the regular font keeps that font.
+		auto selectBold(canvas.select(*boldFont));
+		if(canvas.getTextExtent(text).x > captionRoom.width()) {
+			auto selectRegular(canvas.select(*font));
+			bold = canvas.getTextExtent(text).x > captionRoom.width();
+		}
+	}
 	const unsigned dtFormat = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_WORD_ELLIPSIS;
-	auto select(canvas.select(*((isSelected || ti->marked) ? boldFont : font)));
+	auto select(canvas.select(*(bold ? boldFont : font)));
+	Rectangle textRect = isSelected ? captionRoom : rect;
+	{
+		// A pixel or two to spare, so that rounding never turns a caption that fits into an ellipsis.
+		const long width = std::min<long>(canvas.getTextExtent(text).x + 2, captionRoom.width());
+		textRect.pos.x += std::max(0L, (textRect.width() - width) / 2);
+		textRect.size.x = width;
+	}
 	if(manual) {
 		canvas.setTextColor(getEnabled() ? getAppearance().getPalette().text :
 			getAppearance().getPalette().disabledText);
-		canvas.drawText(text, rect, dtFormat);
+		canvas.drawText(text, textRect, dtFormat);
 	} else if(theme) {
-		theme.drawText(canvas, part, state, text, dtFormat, rect);
+		theme.drawText(canvas, part, state, text, dtFormat, textRect);
 	} else {
 		canvas.setTextColor(Color::predefined(isSelected ? COLOR_WINDOWTEXT : isHighlighted ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
-		canvas.drawText(text, rect, dtFormat);
+		canvas.drawText(text, textRect, dtFormat);
 	}
 
 	if(isSelected && closeable) {
-		rect.pos.x = rect.right() + margin.x;
+		rect.pos.x = captionRoom.right() + margin.x;
 		rect.size.x = scale(16);
 		if(scale(16) < rect.size.y)
 			rect.pos.y += (rect.size.y - scale(16)) / 2; // center the icon vertically
@@ -1110,6 +1175,7 @@ void TabView::setFontImpl() {
 	/* A native-style tab may begin using DWT's manual renderer after a live
 	appearance change, so keep both drawing fonts ready regardless of its seed. */
 	boldFont = font->makeBold();
+	refreshItemTexts();
 }
 
 void TabView::appearanceChanged() {
@@ -1118,6 +1184,8 @@ void TabView::appearanceChanged() {
 	} else {
 		theme.reload();
 	}
+	// Whether DWT paints the strip decides the room native-style tabs keep.
+	refreshItemTexts();
 	if(tip) {
 		::InvalidateRect(tip->handle(), nullptr, TRUE);
 	}
@@ -1218,7 +1286,9 @@ void TabView::recreateDpiResources(const DpiResourceEvent& event) {
 		closeIcon = closeIcon->resized(event.scale(closeIcon->getSize()));
 	}
 	if(hasStyle(TCS_OWNERDRAWFIXED)) {
-		TabCtrl_SetMinTabWidth(handle(), scale(static_cast<int>(widthConfig)));
+		updateMinTabWidth();
+	} else {
+		refreshItemTexts();
 	}
 	layout();
 	BaseType::redraw();

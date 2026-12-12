@@ -264,7 +264,14 @@ void checkTabs(dwt::Window* window, dwt::Application& app, bool ownerDraw, bool 
 		data.item.pszText = text;
 		data.item.cchTextMax = 128;
 		check(TabCtrl_GetItem(tabs->handle(), 0, &data.item), "Cannot read custom tab label");
-		check(dwt::tstring(text) == L"My hub && \u2605", "Native tab lost the custom label or ampersand escaping");
+		// Where DWT paints the strip, no-break spaces at the end keep room for a bold caption and
+		// the close button; Windows paints the label as it is.
+		dwt::tstring label = text;
+		const auto padding = label.find_last_not_of(L'\u00a0') + 1;
+		check(padding == label.size() || dwt::Application::instance().getAppearance().isManual(),
+			"A tab Windows paints got padding in its label");
+		label.erase(padding);
+		check(label == L"My hub && \u2605", "Native tab lost the custom label or ampersand escaping");
 	}
 	paint(tabs);
 	tabs->setTabText(page, L"");

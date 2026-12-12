@@ -219,6 +219,8 @@ public:
 		SKIP_CLONE_SOURCES,
 		/** Draw Save As, Open and Browse dialogs in the theme's colors even where Windows can draw them dark. */
 		THEMED_FILE_DIALOGS,
+		/** A toolbar layout saved before the Experimental button existed has been given that button. */
+		TOOLBAR_EXPERIMENTAL_ADDED,
 		BOOL_LAST };
 
 	enum Int64Setting { INT64_FIRST = BOOL_LAST + 1,

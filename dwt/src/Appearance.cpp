@@ -1151,7 +1151,11 @@ void Appearance::updateActivePalette() {
 	// The menus Windows draws itself, such as the items the shell adds to a context menu,
 	// would otherwise be drawn light (white border and separators, gray text) on a dark
 	// menu background.
-	util::win32::uxtheme::setNativeMenusDark(isManual() && isDarkColor(active.background));
+	util::win32::uxtheme::setNativeMenusDark(isDarkPalette());
+}
+
+bool Appearance::isDarkPalette() const {
+	return isManual() && isDarkColor(active.background);
 }
 
 void Appearance::changed() {

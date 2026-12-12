@@ -114,6 +114,12 @@ public:
 	/** List the themes in the toolbar's theme picker again. */
 	void reloadThemes();
 
+	/** A toolbar layout (TOOLBAR) with the Experimental button: unchanged when it has one, otherwise
+	with the button after Settings, or at the end when Settings isn't there either. */
+	static string withExperimentalButton(const string& layout);
+	/** Give a toolbar layout saved before the Experimental button existed that button, once. */
+	static void addExperimentalToolbarButton();
+
 private:
 	class DirectoryListInfo {
 	public:
