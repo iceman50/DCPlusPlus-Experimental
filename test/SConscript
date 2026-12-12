@@ -17,7 +17,7 @@ class TestBuild:
             raise ValueError("test_timeout must be positive")
 
     def selected(self, component):
-        if any(t in ("test", "test-build") for t in self.targets):
+        if any(t in ("test", "test-build", "test-extended", "test-build-extended") for t in self.targets):
             return True
         if component == "win32" and any(t in ("theme-test", "geoip-test", "attachment-drop-test") for t in self.targets):
             return True
@@ -54,14 +54,17 @@ class TestBuild:
                 getattr(dev, "maxminddb", getattr(dev, "geoip", [])),
                 dev.miniupnpc, dev.natpmp, dev.md4c, dev.intl]
 
-    def register(self, env, component, program, args=(), dependencies=(), manual=False, runner=None):
+    def register(self, env, component, program, args=(), dependencies=(), manual=False, runner=None, opt_in=False):
         name = Path(str(program[0])).stem
         if manual:
             env.Alias("test-manual/" + component, program)
             env.Alias("test-manual", program)
             return
-        env.Alias("test-build/" + component, [program, dependencies])
-        env.Alias("test-build", [program, dependencies])
+        # test-extended holds every automated test; an opt-in test belongs to it alone.
+        suffixes = ("-extended",) if opt_in else ("", "-extended")
+        for suffix in suffixes:
+            env.Alias("test-build" + suffix + "/" + component, [program, dependencies])
+            env.Alias("test-build" + suffix, [program, dependencies])
 
         def run(target, source, env):
             stamp = Path(target[0].abspath)
@@ -98,8 +101,9 @@ class TestBuild:
         env.AlwaysBuild(result)
         # GUI checks and shared fixtures must not race when compilation uses -j.
         env.SideEffect(dev.get_build_root() + "test/run.lock", result)
-        env.Alias("test/" + component, result)
-        env.Alias("test", result)
+        for suffix in suffixes:
+            env.Alias("test" + suffix + "/" + component, result)
+            env.Alias("test" + suffix, result)
         return result
 
     def google_args(self):
@@ -117,5 +121,6 @@ for component in components:
             exports={"dev": dev, "source_path": "test/" + component + "/", "tests": tests})
 
 Help("\nTests: scons test/<component>; build only: scons test-build/<component>.\n"
+     "With the opt-in tests (test/win32/opt-in.txt): test-extended/<component>, test-build-extended/<component>.\n"
      "Components: " + ", ".join(components) + ". Interactive demos: test-manual/dwt.\n"
      "Benchmarks (build only): test-bench/dcpp. Runner: python test/run.py --help\n")

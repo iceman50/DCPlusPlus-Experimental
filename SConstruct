@@ -232,8 +232,10 @@ test_targets = [str(t).replace("\\", "/").rstrip("/") for t in COMMAND_LINE_TARG
 
 
 def is_test_target(target):
-    return (target in test_aliases or target in ("test", "test-build", "test-manual", "test-bench")
-            or target.startswith(("test/", "test-build/", "test-manual/", "test-bench/"))
+    return (target in test_aliases
+            or target in ("test", "test-build", "test-extended", "test-build-extended", "test-manual", "test-bench")
+            or target.startswith(("test/", "test-build/", "test-extended/", "test-build-extended/",
+                                  "test-manual/", "test-bench/"))
             or "/test/" in target)
 
 

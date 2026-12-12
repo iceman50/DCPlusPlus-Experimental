@@ -1,0 +1,17 @@
+# Window tests that build and run only on request: python test/run.py win32 --extended
+# (or test/cmake/run.py win32 --extended). Each one links the whole program, so the
+# default run keeps the checks that guard settings, shares, keys and commands, and the
+# checks of appearance, painting, performance and window behavior wait for this list.
+# One test per line, named as its source file.
+AttachmentDropTest
+FavHubsFrameTest
+FileListSearchTest
+HelpPopupTest
+SettingsDialogPerformanceTest
+SettingsListPaintTest
+SplashWindowTest
+StatusBarTooltipTest
+ThemePerformanceTest
+ThemeTest
+TransferPerformanceTest
+UserListThemeTest

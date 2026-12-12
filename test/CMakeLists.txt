@@ -99,9 +99,23 @@ if("win32" IN_LIST DCPP_TEST_COMPONENTS)
     set_source_files_properties("${generated}/DCPlusPlus.rc" PROPERTIES
         COMPILE_DEFINITIONS "${DCPP_ARCH}"
         OBJECT_DEPENDS "${generated}/help/cshelp.h;${DCPP_ROOT}/res/DCPlusPlus.manifest.${DCPP_ARCH};${resource_assets}")
+    # Each window test links the whole program, so the ones in opt-in.txt build only
+    # with DCPP_TEST_EXTENDED.
+    set(opt_in_list "${CMAKE_CURRENT_SOURCE_DIR}/win32/opt-in.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${opt_in_list}")
+    file(STRINGS "${opt_in_list}" opt_in_tests REGEX "^[ \t]*[A-Za-z0-9_]+[ \t]*$")
+    list(TRANSFORM opt_in_tests STRIP)
+    foreach(name IN LISTS opt_in_tests)
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/win32/${name}.cpp")
+            message(FATAL_ERROR "win32/opt-in.txt names a missing test: ${name}")
+        endif()
+    endforeach()
     file(GLOB integrations CONFIGURE_DEPENDS "win32/*Test.cpp")
     foreach(source IN LISTS integrations)
         get_filename_component(name "${source}" NAME_WE)
+        if(name IN_LIST opt_in_tests AND NOT DCPP_TEST_EXTENDED)
+            continue()
+        endif()
         add_executable(${name} WIN32 EXCLUDE_FROM_ALL "${source}" "${generated}/DCPlusPlus.rc")
         target_link_libraries(${name} PRIVATE win32_objects)
         add_dependencies(${name} cmake_help_ids)

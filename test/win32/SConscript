@@ -10,18 +10,27 @@ if unit_sources:
                        [unit_sources, tests.google(), tests.core_libraries()])
     tests.register(env, "win32", unit, tests.google_args())
 
+# Each window test links the whole program (about 500 MB), so the ones in opt-in.txt
+# build and run only for test-extended/win32.
+with open(File("#/test/win32/opt-in.txt").abspath, encoding="utf-8") as listing:
+    opt_in = {line.strip() for line in listing if line.strip() and not line.lstrip().startswith("#")}
+sources = dev.get_sources(source_path, "*Test.cpp")
+names = {os.path.splitext(os.path.basename(source))[0] for source in sources}
+if opt_in - names:
+    raise ValueError("test/win32/opt-in.txt names missing tests: " + ", ".join(sorted(opt_in - names)))
+
 # Reuse application objects with exactly the production compilation settings.
 env = dev.win32_test_env
 entry_env = env.Clone()
 entry_env.Append(CPPPATH=["#/win32"])
 aliases = {"ThemeTest": "theme-test", "GeoIPTest": "geoip-test",
            "AttachmentDropTest": "attachment-drop-test"}
-for source in dev.get_sources(source_path, "*Test.cpp"):
+for source in sources:
     name = os.path.splitext(os.path.basename(source))[0]
     entry = entry_env.Object(dev.get_target(source_path, name, False),
                              "#/test/win32/" + name + ".cpp")
     program = dev.build_program(env, dev.get_target(source_path, name, False),
                                 [dev.win32_test_sources, entry])
-    tests.register(env, "win32", program)
+    tests.register(env, "win32", program, opt_in=name in opt_in)
     if name in aliases:
         env.Alias(aliases[name], program)

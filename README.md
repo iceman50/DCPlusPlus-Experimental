@@ -82,7 +82,8 @@ python test/run.py dcpp
 ```
 
 The first command builds `build/release-mingw-x64/bin/DCPlusPlus.exe`. The second runs the core tests; you can also
-pass `dwt`, `win32` or `all`.
+pass `dwt`, `win32` or `all`. The slow window tests of appearance, painting and performance listed in
+`test/win32/opt-in.txt` build and run only with `--extended`.
 
 ## Changelogs
 

@@ -15,6 +15,8 @@ def main():
     action.add_argument("--build-only", action="store_true", help="Build without running tests")
     action.add_argument("--manual", action="store_true", help="Build interactive DWT demos without launching them")
     action.add_argument("--benchmarks", action="store_true", help="Build opt-in core benchmarks without running them")
+    parser.add_argument("--extended", action="store_true",
+                        help="Include the opt-in tests: the slow window tests in test/win32/opt-in.txt")
     parser.add_argument("--mode", choices=["debug", "release"], default="release")
     parser.add_argument("--arch", choices=["x86", "x64"], default="x64")
     parser.add_argument("--tools", choices=["mingw", "default"], default="mingw" if sys.platform == "win32" else "default")
@@ -31,8 +33,12 @@ def main():
         parser.error("interactive demos are only available for dwt")
     if options.benchmarks and any(c not in ("all", "dcpp") for c in components):
         parser.error("benchmarks are only available for dcpp")
+    if options.extended and (options.manual or options.benchmarks):
+        parser.error("--extended adds opt-in tests to a test run or build, not to demos or benchmarks")
     prefix = ("test-manual" if options.manual else "test-bench" if options.benchmarks
               else "test-build" if options.build_only else "test")
+    if options.extended:
+        prefix += "-extended"
     targets = [prefix] if "all" in components else [prefix + "/" + c for c in components]
     command = [sys.executable, "-m", "SCons", "-C", str(Path(__file__).resolve().parents[1]),
                "tools=" + options.tools, "mode=" + options.mode, "arch=" + options.arch,
