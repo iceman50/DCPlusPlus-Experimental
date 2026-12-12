@@ -24,6 +24,7 @@
 #include <dcpp/transfer/download/DownloadManagerListener.h>
 #include <dcpp/connection/UserConnectionListener.h>
 #include <dcpp/queue/QueueItem.h>
+#include <dcpp/user/User.h>
 #include <dcpp/core/timer/TimerManager.h>
 #include <dcpp/core/Singleton.h>
 #include <dcpp/hash/value/MerkleTree.h>
@@ -55,12 +56,30 @@ public:
 	}
 
 	bool startDownload(QueueItem::Priority prio, bool smallSlot = false);
-	
+
+	/** A partial file list of @a user is being browsed: a connection to the user that can fetch partial lists
+	 * and runs out of work stays open (idle) for the next folder, rather than closing at once. Calls nest; end
+	 * each with endBrowsing. Thread safe. */
+	void beginBrowsing(const UserPtr& user);
+	/** Ends a beginBrowsing. After the last one for @a user, the idle connections kept open for browsing close. */
+	void endBrowsing(const UserPtr& user);
+
 private:
-	
+
 	CriticalSection cs;
 	DownloadList downloads;
 	UserConnectionList idlers;
+
+	/** Users whose partial lists are being browsed, with the number of beginBrowsing calls not yet ended. Guarded by cs. */
+	unordered_map<UserPtr, int, User::Hash> browsing;
+	/** The idlers that would have closed had they not been kept for browsing; endBrowsing closes them. Guarded by cs. */
+	UserConnectionList browsingIdlers;
+
+	/** Keeps @a aConn, which has nothing to download, open as an idler if it was fetching a partial list or its
+	 * user's list is being browsed. @return Whether it was kept. */
+	bool keepForBrowsing(UserConnection* aConn, bool afterPartialList);
+	/** Makes @a aConn, which has nothing to download now, wait as an idler until the queue has work for it. */
+	void addIdler(UserConnection* aConn, bool forBrowsing);
 
 	/** Tick of the last slow source check, which runs once per AUTODROP_INTERVAL seconds. Guarded by cs. */
 	uint64_t lastAutodrop = 0;
@@ -86,7 +105,9 @@ private:
 	DownloadManager();
 	virtual ~DownloadManager();
 
-	void checkDownloads(UserConnection* aConn);
+	/** Starts the next download on @a aConn, or makes it wait or close when there is none. @a afterPartialList: it
+	 * has just fetched a partial list. */
+	void checkDownloads(UserConnection* aConn, bool afterPartialList = false);
 	void revive(UserConnection* uc);
 	void startData(UserConnection* aSource, int64_t start, int64_t newSize, bool z, bool zstd = false);
 	void endData(UserConnection* aSource);

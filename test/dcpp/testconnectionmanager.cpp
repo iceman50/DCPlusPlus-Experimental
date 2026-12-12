@@ -854,9 +854,9 @@ TEST_F(ConnectionManagerTest, oversized_partial_lists_are_refused_before_bufferi
 		return std::make_pair(uc, d ? d->getPath() : string());
 	};
 
-	// A recursive list over the limit is fetched as a full list instead.
+	// A directory download's recursive list over the limit is fetched as a full list instead.
 	auto recursive = user(1);
-	auto first = startList(recursive, QueueItem::FLAG_RECURSIVE_LIST);
+	auto first = startList(recursive, QueueItem::FLAG_RECURSIVE_LIST | QueueItem::FLAG_DIRECTORY_DOWNLOAD);
 	ASSERT_FALSE(first.second.empty());
 	dm->startData(first.first, 0, 2 * 1024 * 1024, false, true);
 	EXPECT_EQ(nullptr, first.first->getDownload());
@@ -875,6 +875,109 @@ TEST_F(ConnectionManagerTest, oversized_partial_lists_are_refused_before_bufferi
 	EXPECT_EQ(nullptr, second.first->getDownload());
 	auto plainItem = qm->fileQueue.find(second.second);
 	EXPECT_TRUE(!plainItem || !plainItem->isSource(plain));
+
+	// One that browsing asked for (a folder with its subfolders) asks for the folder alone.
+	auto browser = user(3);
+	auto third = startList(browser, QueueItem::FLAG_RECURSIVE_LIST);
+	ASSERT_FALSE(third.second.empty());
+	dm->startData(third.first, 0, 2 * 1024 * 1024, false, true);
+	EXPECT_EQ(nullptr, third.first->getDownload());
+	auto browseItem = qm->fileQueue.find(third.second);
+	ASSERT_TRUE(browseItem);
+	EXPECT_TRUE(browseItem->isSet(QueueItem::FLAG_PARTIAL_LIST));
+	EXPECT_FALSE(browseItem->isSet(QueueItem::FLAG_RECURSIVE_LIST));
+	EXPECT_EQ("/Share/", browseItem->getTempTarget());
+	EXPECT_TRUE(browseItem->isSource(browser));
+}
+
+TEST_F(ConnectionManagerTest, idle_download_connections_that_close_start_over) {
+	const string hub = "adc://one.example";
+
+	// With nothing queued, the close of a connection that had nothing to do is no failed attempt: the request is
+	// as new, and the next check drops it (a new request would connect at once).
+	auto idleUser = user(1);
+	online(idleUser, hub);
+	idleUser->setFlag(User::ONLINE);
+	auto& cqi = manager->getCQI(HintedUser(idleUser, hub), CONNECTION_TYPE_DOWNLOAD);
+	cqi.setState(ConnectionQueueItem::ACTIVE);
+	cqi.setErrors(2);
+	cqi.setLastAttempt(5000);
+	auto idle = peer(idleUser, cqi.getToken(), false, false);
+	idle->setFlag(UserConnection::FLAG_ASSOCIATED);
+	idle->setFlag(UserConnection::FLAG_IDLE);
+	idle->setConnectTick(GET_TICK());
+	manager->failed(idle, "Disconnected", false);
+	ASSERT_EQ(1U, manager->downloads.size());
+	EXPECT_EQ(ConnectionQueueItem::WAITING, manager->downloads[0].getState());
+	EXPECT_EQ(0, manager->downloads[0].getErrors());
+	EXPECT_EQ(0U, manager->downloads[0].getLastAttempt());
+	manager->on(TimerManagerListener::Second(), GET_TICK());
+	EXPECT_TRUE(manager->downloads.empty());
+
+	// With work queued for it, one that closed soon after it was made waits out the retry delay as before. (The
+	// tick of its failure must not be 0, which would mean never attempted.)
+	std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	auto busyUser = user(2);
+	online(busyUser, hub);
+	queueFile(busyUser, hub);
+	auto& busy = manager->getCQI(HintedUser(busyUser, hub), CONNECTION_TYPE_DOWNLOAD);
+	busy.setState(ConnectionQueueItem::ACTIVE);
+	auto young = peer(busyUser, busy.getToken(), false, false);
+	young->setFlag(UserConnection::FLAG_ASSOCIATED);
+	young->setFlag(UserConnection::FLAG_IDLE);
+	young->setConnectTick(GET_TICK());
+	manager->failed(young, "Disconnected", false);
+	ASSERT_EQ(1U, manager->downloads.size());
+	EXPECT_EQ(1, manager->downloads[0].getErrors());
+	manager->on(TimerManagerListener::Second(), GET_TICK());
+	ASSERT_EQ(1U, manager->downloads.size());
+	EXPECT_EQ(ConnectionQueueItem::WAITING, manager->downloads[0].getState());
+	EXPECT_TRUE(hubs[1]->attempts.empty());
+}
+
+TEST_F(ConnectionManagerTest, connections_that_fetch_partial_lists_stay_while_the_list_is_browsed) {
+	auto dm = DownloadManager::getInstance();
+	auto u = user(1);
+	auto priority = [&](const string& token) {
+		auto uc = peer(u, token, false, false, true);
+		uc->setFlag(UserConnection::FLAG_MCN_SMALL);
+		return uc;
+	};
+	auto idles = [&](UserConnection* uc) {
+		return std::find(dm->idlers.begin(), dm->idlers.end(), uc) != dm->idlers.end();
+	};
+
+	// Out of work, a priority connection closes (and its close is no failed attempt)...
+	auto done = priority("done");
+	dm->checkDownloads(done);
+	EXPECT_FALSE(idles(done));
+	EXPECT_TRUE(done->isSet(UserConnection::FLAG_IDLE));
+
+	// ...unless it has just fetched a partial list: the next folder is likely to follow...
+	auto listed = priority("listed");
+	dm->checkDownloads(listed, true);
+	EXPECT_TRUE(idles(listed));
+	EXPECT_EQ(UserConnection::STATE_IDLE, listed->getState());
+	EXPECT_TRUE(listed->isSet(UserConnection::FLAG_IDLE));
+
+	// ...or the user's list is being browsed.
+	dm->beginBrowsing(u);
+	dm->beginBrowsing(u);
+	auto browsed = priority("browsed");
+	dm->checkDownloads(browsed);
+	EXPECT_TRUE(idles(browsed));
+
+	// They close when the last view of the list does.
+	dm->endBrowsing(u);
+	EXPECT_TRUE(idles(listed));
+	EXPECT_TRUE(idles(browsed));
+	dm->endBrowsing(u);
+	EXPECT_FALSE(idles(listed));
+	EXPECT_FALSE(idles(browsed));
+	EXPECT_TRUE(dm->browsingIdlers.empty());
+	EXPECT_TRUE(dm->browsing.empty());
+	dm->endBrowsing(u);
+	EXPECT_TRUE(dm->browsing.empty());
 }
 
 TEST_F(ConnectionManagerTest, outgoing_adc_connections_accept_only_the_requested_peer) {

@@ -224,6 +224,9 @@ private:
 	bool updating;
 	bool searching;
 
+	/** The user DownloadManager::beginBrowsing was called for, once a partial list came; ended on closing. */
+	UserPtr browsing;
+
 	typedef std::pair<tstring, StringMatch::Method> LastSearchPair;
 	typedef std::vector<std::unique_ptr<LastSearchPair>> LastSearches;
 	static LastSearches lastSearches;

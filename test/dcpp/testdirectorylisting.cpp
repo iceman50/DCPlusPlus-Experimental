@@ -158,6 +158,39 @@ TEST_F(DirectoryListingTest, saved_partial_lists_round_trip_extended_metadata) {
 	EXPECT_EQ(1700000200, file->getRemoteDate());
 }
 
+TEST_F(DirectoryListingTest, small_folders_are_asked_for_with_their_subfolders) {
+	DirectoryListing listing(hintedUser());
+	listing.updateXML(
+		"<FileListing Version=\"1\" CID=\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\" Base=\"/Share/\">"
+		"<Directory Name=\"Album\" Size=\"100\" Children=\"1\" Directories=\"2\" Files=\"30\" Incomplete=\"1\"/>"
+		"<Directory Name=\"Limit\" Size=\"100\" Children=\"1\" Directories=\"200\" Files=\"2000\" Incomplete=\"1\"/>"
+		"<Directory Name=\"Folders\" Size=\"100\" Children=\"1\" Directories=\"201\" Files=\"30\" Incomplete=\"1\"/>"
+		"<Directory Name=\"Crowded\" Size=\"100\" Children=\"1\" Directories=\"2\" Files=\"2001\" Incomplete=\"1\"/>"
+		"<Directory Name=\"Flat\" Size=\"100\" Directories=\"0\" Files=\"30\" Incomplete=\"1\"/>"
+		// AirDC++ leaves out a count of 0; a share without counts says nothing of the size.
+		"<Directory Name=\"Empty\" Size=\"0\" Incomplete=\"1\" Directories=\"3\"/>"
+		"<Directory Name=\"Files\" Size=\"100\" Incomplete=\"1\" Files=\"3\"/>"
+		"<Directory Name=\"Unknown\" Incomplete=\"1\"/>"
+		"<Directory Name=\"Read\" Directories=\"1\" Files=\"0\"><Directory Name=\"Sub\"/></Directory>"
+		"</FileListing>");
+	auto share = findDirectory(listing.getRoot(), "Share");
+	ASSERT_NE(nullptr, share);
+	auto small = [&](const string& name) {
+		auto dir = findDirectory(share, name);
+		EXPECT_NE(nullptr, dir) << name;
+		return dir && dir->isSmallTree();
+	};
+	EXPECT_TRUE(small("Album"));
+	EXPECT_TRUE(small("Limit"));
+	EXPECT_FALSE(small("Folders"));
+	EXPECT_FALSE(small("Crowded"));
+	EXPECT_FALSE(small("Flat"));
+	EXPECT_TRUE(small("Empty"));
+	EXPECT_FALSE(small("Files"));
+	EXPECT_FALSE(small("Unknown"));
+	EXPECT_FALSE(small("Read"));
+}
+
 TEST_F(DirectoryListingTest, recursive_completeness_checks_all_descendants) {
 	DirectoryListing listing(hintedUser());
 	listing.updateXML(

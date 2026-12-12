@@ -1646,6 +1646,18 @@ void ConnectionManager::failed(UserConnection* aSource, const string& aError, bo
 		ConnectionQueueItem item(aSource->getHintedUser(), CONNECTION_TYPE_PM, aSource->getToken());
 		fire(ConnectionManagerListener::Failed(), &item, aError);
 	}
+	// A download connection that had nothing to download when it closed, from either side, is no failed attempt.
+	// It starts over as a new request would (dropped at the next check, or connected at once if work comes first),
+	// so the next folder of a browsed list doesn't wait out the retry delay. With work queued for it (which came
+	// as it closed, or which it could not take) that holds only when it lasted the shortest retry delay, lest a
+	// peer that closes idle connections at once be called again and again.
+	bool startOver = false;
+	if(!protocolError && aSource->isSet(UserConnection::FLAG_ASSOCIATED) && aSource->isSet(UserConnection::FLAG_DOWNLOAD) &&
+		aSource->isSet(UserConnection::FLAG_IDLE) && aSource->getUser())
+	{
+		startOver = GET_TICK() >= aSource->getConnectTick() + 60 * 1000 ||
+			QueueManager::getInstance()->hasDownload(aSource->getUser(), aSource->getMCNDownloadType()) == QueueItem::PAUSED;
+	}
 	unique_ptr<ConnectionQueueItem> failedEvent;
 	unique_ptr<ConnectionQueueItem> removedEvent;
 	{
@@ -1661,8 +1673,13 @@ void ConnectionManager::failed(UserConnection* aSource, const string& aError, bo
 					auto& cqi = *i;
 					cqi.setState(ConnectionQueueItem::WAITING);
 					cqi.setRunning(false);
-					cqi.setLastAttempt(GET_TICK());
-					cqi.setErrors(protocolError ? -1 : (cqi.getErrors() + 1));
+					if(startOver) {
+						cqi.setLastAttempt(0);
+						cqi.setErrors(0);
+					} else {
+						cqi.setLastAttempt(GET_TICK());
+						cqi.setErrors(protocolError ? -1 : (cqi.getErrors() + 1));
+					}
 					failedEvent.reset(new ConnectionQueueItem(cqi));
 					removeExtraMCN(cqi, removedEvent);
 				}

@@ -525,6 +525,21 @@ bool DirectoryListing::Directory::isCompleteRecursive() const {
 	});
 }
 
+bool DirectoryListing::Directory::isSmallTree() const {
+	// About 200 bytes of XML a file: a few hundred KiB at most, far below the received partial list limit.
+	const int maxDirectories = 200;
+	const int maxFiles = 2000;
+
+	// The counts cover everything under the folder. A share that sends them may leave out one that is 0 (AirDC++
+	// does); one that sends neither says nothing of the size.
+	if(complete || (remoteDirectories < 0 && remoteFiles < 0)) {
+		return false;
+	}
+	const auto subfolders = std::max(0, remoteDirectories);
+	const auto files = std::max(0, remoteFiles);
+	return subfolders > 0 && subfolders <= maxDirectories && files <= maxFiles;
+}
+
 string DirectoryListing::getPath(const Directory* d) const {
 	if(d == root)
 		return "";

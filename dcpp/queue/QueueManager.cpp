@@ -931,6 +931,12 @@ bool QueueManager::fallbackRecursiveList(const string& target) noexcept {
 	}
 
 	q->unsetFlag(QueueItem::FLAG_RECURSIVE_LIST);
+	if(!q->isSet(QueueItem::FLAG_DIRECTORY_DOWNLOAD) && !q->isSet(QueueItem::FLAG_MATCH_QUEUE)) {
+		// Browsing asked for a small folder with its subfolders to save requests: the folder alone will do. (Its
+		// temporary target is the folder asked for.)
+		setDirty();
+		return true;
+	}
 	q->unsetFlag(QueueItem::FLAG_PARTIAL_LIST);
 	q->setTempTarget(Util::emptyString);
 	setDirty();
@@ -1240,7 +1246,11 @@ void QueueManager::putDownload(Download* aDownload, bool finished) noexcept {
 				File::deleteFile(d->getTempTarget());
 			}
 
-			if(d->getType() != Transfer::TYPE_TREE && q->getDownloadedBytes() == 0) {
+			// A partial list's temporary target is the folder it asks for (it is kept in memory, not in a file):
+			// without it, the next attempt would ask for the root of the share.
+			if(d->getType() != Transfer::TYPE_TREE && d->getType() != Transfer::TYPE_PARTIAL_LIST &&
+				q->getDownloadedBytes() == 0)
+			{
 				q->setTempTarget(Util::emptyString);
 			}
 

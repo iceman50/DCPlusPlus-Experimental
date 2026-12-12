@@ -156,9 +156,71 @@ void DownloadManager::revive(UserConnection* uc) {
 		if(i == idlers.end())
 			return;
 		idlers.erase(i);
+		browsingIdlers.erase(remove(browsingIdlers.begin(), browsingIdlers.end(), uc), browsingIdlers.end());
 	}
 
 	checkDownloads(uc);
+}
+
+void DownloadManager::beginBrowsing(const UserPtr& user) {
+	if(!user) {
+		return;
+	}
+	Lock l(cs);
+	++browsing[user];
+}
+
+void DownloadManager::endBrowsing(const UserPtr& user) {
+	Lock l(cs);
+	auto i = browsing.find(user);
+	if(i == browsing.end() || --i->second > 0) {
+		return;
+	}
+	browsing.erase(i);
+
+	// They go as they would have when their last list came. Disconnecting under cs is what keeps them alive
+	// here: a connection is deleted only after onFailed, which waits for cs.
+	for(auto j = browsingIdlers.begin(); j != browsingIdlers.end();) {
+		auto uc = *j;
+		if(uc->getUser() == user) {
+			j = browsingIdlers.erase(j);
+			idlers.erase(remove(idlers.begin(), idlers.end(), uc), idlers.end());
+			uc->disconnect();
+		} else {
+			++j;
+		}
+	}
+}
+
+bool DownloadManager::keepForBrowsing(UserConnection* aConn, bool afterPartialList) {
+	if(!afterPartialList) {
+		Lock l(cs);
+		if(browsing.find(aConn->getUser()) == browsing.end()) {
+			return false;
+		}
+	}
+	addIdler(aConn, true);
+	return true;
+}
+
+void DownloadManager::addIdler(UserConnection* aConn, bool forBrowsing) {
+	ConnectionManager::getInstance()->onDownloadIdle(*aConn);
+	aConn->setFlag(UserConnection::FLAG_IDLE);
+	{
+		Lock l(cs);
+		aConn->setState(UserConnection::STATE_IDLE);
+		idlers.push_back(aConn);
+		if(forBrowsing) {
+			browsingIdlers.push_back(aConn);
+		}
+	}
+	if(aConn->isMCN()) {
+		const bool nextSmall = !aConn->isMCNSmall();
+		const auto nextType = nextSmall ? MCNDownloadType::SMALL : MCNDownloadType::NORMAL;
+		if(QueueManager::getInstance()->hasDownload(aConn->getUser(), nextType) != QueueItem::PAUSED) {
+			ConnectionManager::getInstance()->getDownloadConnection(aConn->getHintedUser(), nextSmall);
+		}
+	}
 }
 
 void DownloadManager::addConnection(UserConnectionPtr conn) {
@@ -199,12 +261,22 @@ bool DownloadManager::startDownload(QueueItem::Priority prio, bool smallSlot) {
 	return true;
 }
 
-void DownloadManager::checkDownloads(UserConnection* aConn) {
+void DownloadManager::checkDownloads(UserConnection* aConn, bool afterPartialList) {
 	dcassert(aConn->getDownload() == NULL);
 
 	const auto downloadType = aConn->getMCNDownloadType();
 	QueueItem::Priority prio = QueueManager::getInstance()->hasDownload(aConn->getUser(), downloadType);
 	if(!startDownload(prio, downloadType == MCNDownloadType::SMALL)) {
+		if(prio == QueueItem::PAUSED) {
+			// Nothing to download (rather than no slot for it). Partial lists come one folder at a time, so a
+			// connection that can fetch them stays for the next folder while they are browsed; a regular MCN
+			// connection never fetches them. Closed or not, it ran out of work: ConnectionManager doesn't count
+			// its close as a failed attempt that would hold back the next request.
+			aConn->setFlag(UserConnection::FLAG_IDLE);
+			if(downloadType != MCNDownloadType::NORMAL && keepForBrowsing(aConn, afterPartialList)) {
+				return;
+			}
+		}
 		removeConnection(aConn);
 		return;
 	}
@@ -212,22 +284,11 @@ void DownloadManager::checkDownloads(UserConnection* aConn) {
 	Download* d = QueueManager::getInstance()->getDownload(*aConn);
 
 	if(!d) {
-		ConnectionManager::getInstance()->onDownloadIdle(*aConn);
-		{
-			Lock l(cs);
-			aConn->setState(UserConnection::STATE_IDLE);
-			idlers.push_back(aConn);
-		}
-		if(aConn->isMCN()) {
-			const bool nextSmall = !aConn->isMCNSmall();
-			const auto nextType = nextSmall ? MCNDownloadType::SMALL : MCNDownloadType::NORMAL;
-			if(QueueManager::getInstance()->hasDownload(aConn->getUser(), nextType) != QueueItem::PAUSED) {
-				ConnectionManager::getInstance()->getDownloadConnection(aConn->getHintedUser(), nextSmall);
-			}
-		}
+		addIdler(aConn, false);
 		return;
 	}
 
+	aConn->unsetFlag(UserConnection::FLAG_IDLE);
 	aConn->setState(UserConnection::STATE_SND);
 
 	if(aConn->isSet(UserConnection::FLAG_SUPPORTS_XML_BZLIST) && d->getType() == Transfer::TYPE_FULL_LIST) {
@@ -455,11 +516,12 @@ void DownloadManager::endData(UserConnection* aSource) {
 		}
 	}
 
+	const bool partialList = d->getType() == Transfer::TYPE_PARTIAL_LIST;
 	removeDownload(d);
 	fire(DownloadManagerListener::Complete(), d);
 
 	QueueManager::getInstance()->putDownload(d, true);
-	checkDownloads(aSource);
+	checkDownloads(aSource, partialList);
 }
 
 
@@ -497,6 +559,7 @@ void DownloadManager::onFailed(UserConnection* aSource, const string& aError) {
 	{
 		Lock l(cs);
  		idlers.erase(remove(idlers.begin(), idlers.end(), aSource), idlers.end());
+		browsingIdlers.erase(remove(browsingIdlers.begin(), browsingIdlers.end(), aSource), browsingIdlers.end());
 	}
 	failDownload(aSource, aError);
 }

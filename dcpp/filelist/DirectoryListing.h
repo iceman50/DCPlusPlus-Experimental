@@ -107,6 +107,10 @@ public:
 		void save(OutputStream& stream, string& indent, string& tmp) const;
 		void setAllComplete(bool complete);
 		bool isCompleteRecursive() const;
+		/** Whether this folder, not read yet, is small enough by the counts the user sent for its subfolders to be
+		 * asked for with it (a recursive partial list): one request instead of one per subfolder. False when
+		 * the user sent no counts or there are no subfolders. */
+		bool isSmallTree() const;
 
 		void ensureFiles() const;
 		void releaseFiles();

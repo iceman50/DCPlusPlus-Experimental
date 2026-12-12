@@ -103,7 +103,8 @@ public:
 	/** Add a directory to the queue (downloads filelist and matches the directory). */
 	void addDirectory(const string& aDir, const HintedUser& aUser, const string& aTarget,
 		QueueItem::Priority p = QueueItem::DEFAULT) noexcept;
-	/** Retry a rejected recursive partial list as a conventional full file list. */
+	/** Retry a rejected recursive partial list as a conventional full file list; one that browsing asked for (no
+	 * directory download or queue match), as a partial list of the folder alone. */
 	bool fallbackRecursiveList(const string& target) noexcept;
 
 	int matchListing(const DirectoryListing& dl) noexcept;

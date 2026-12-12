@@ -43,6 +43,7 @@
 #include <dcpp/favorites/FavoriteManager.h>
 #include <dcpp/core/io/File.h>
 #include <dcpp/queue/QueueManager.h>
+#include <dcpp/transfer/download/DownloadManager.h>
 #include <dcpp/share/ShareManager.h>
 #include <dcpp/core/classes/ScopedFunctor.h>
 #include <dcpp/core/thread/Thread.h>
@@ -683,6 +684,12 @@ void DirectoryListingFrame::loadXML(const string& txt) {
 		auto base = dl->updateXML(txt);
 		dl->save(path);
 
+		if(!browsing) {
+			// More folders will be asked for one at a time: keep the connection to the user while this is open.
+			browsing = dl->getUser().user;
+			DownloadManager::getInstance()->beginBrowsing(browsing);
+		}
+
 		// remove previous ADLS matches.
 		for(auto dir = dirs->getChild(treeRoot); dir;) {
 			auto d = dirs->getData(dir)->dir;
@@ -750,6 +757,11 @@ bool DirectoryListingFrame::preClosing() {
 	ClientManager::getInstance()->removeListener(this);
 
 	lists.erase(dl->getUser());
+
+	if(browsing) {
+		DownloadManager::getInstance()->endBrowsing(browsing);
+		browsing = nullptr;
+	}
 
 	if(loader) {
 		dl->setAbort(true);
@@ -1296,7 +1308,9 @@ void DirectoryListingFrame::handleSelectionChanged() {
 		dcdebug("Directory %s incomplete, downloading...\n", d->getName().c_str());
 		if(dl->getUser().user->isOnline()) {
 			try {
-				QueueManager::getInstance()->addList(dl->getUser(), QueueItem::FLAG_PARTIAL_LIST, dl->getPath(d));
+				// A small folder comes with its subfolders, which saves a request for each of them.
+				QueueManager::getInstance()->addList(dl->getUser(), QueueItem::FLAG_PARTIAL_LIST |
+					(d->isSmallTree() ? QueueItem::FLAG_RECURSIVE_LIST : 0), dl->getPath(d));
 				status->setText(STATUS_STATUS, T_("Downloading list..."));
 			} catch(const QueueException& e) {
 				status->setText(STATUS_STATUS, Text::toT(e.getError()));
